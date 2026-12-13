@@ -8,8 +8,8 @@ from mcps import podman
 BAKED_IN = ("base.Containerfile", "gateway.js", "package.json", "package-lock.json")
 
 # Change these two together, and only together with the tag in podman.py.
-TAG = "localhost/mcps-base:5"
-CONTENT_SHA256 = "82ac615eca60afb05ab115a849fb69946b3778245c13dab0aa42f312bb7da3c7"
+TAG = "localhost/mcps-base:6"
+CONTENT_SHA256 = "66a6fcbc12423e1c252e101d3a83de6c31d0b7cbd8a4c0444774e535ea75dc10"
 
 
 def baked_in_digest() -> str:

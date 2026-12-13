@@ -52,8 +52,8 @@ to apply gateway changes. Existing containers are not updated by pulling source.
 Preserve the server's original flags, especially `--public`, environment and
 allowlist settings. Rotation recreates the app container and interrupts sessions.
 
-The bridge and its transitive npm dependencies are locked; `qs` is overridden to
-6.16.0 to fix the vulnerable range reported by npm audit. Bridge traffic logging
+The bridge and its transitive npm dependencies are locked; `cross-spawn` and `qs`
+are overridden in `package.json` to versions that clear npm audit. Bridge traffic logging
 is disabled to avoid persisting tool arguments/results; idle sessions expire
 after a day. The Tailscale and uv images are pinned to versions and raised
 deliberately. The Node base image, OS packages and third-party server
