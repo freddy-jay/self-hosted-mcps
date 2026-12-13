@@ -1,4 +1,4 @@
-"""mcps - self-host any MCP server in a Podman pod, reachable only over your tailnet."""
+"""mcps - self-host any MCP server in a Podman pod on your tailnet."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import sys
 import time
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import typer
 from rich.console import Console
@@ -40,7 +40,7 @@ err = Console(stderr=True)
 META_DIR = config.HOME / "servers"
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> NoReturn:
     err.print(f"[red]x[/red] {message}")
     raise typer.Exit(1)
 
@@ -112,11 +112,7 @@ def funnel_acl(cfg: dict[str, Any]) -> str:
 
 def funnel_active(ts_container: str) -> bool:
     """Funnel is ACL-gated and fails silently, so confirm it rather than assume it."""
-    result = subprocess.run(
-        ["podman", "exec", ts_container, "tailscale", "funnel", "status"],
-        capture_output=True,
-        text=True,
-    )
+    result = podman.exec_in(ts_container, "tailscale", "funnel", "status")
     return result.returncode == 0 and "Funnel on" in result.stdout
 
 
@@ -148,10 +144,7 @@ def local_healthy(app_container: str) -> bool:
         f"fetch('http://127.0.0.1:{BRIDGE_PORT}/healthz')"
         ".then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
     )
-    probe_run = subprocess.run(
-        ["podman", "exec", app_container, "node", "-e", script], capture_output=True
-    )
-    return probe_run.returncode == 0
+    return podman.exec_in(app_container, "node", "-e", script).returncode == 0
 
 
 def report_broken(
@@ -364,11 +357,7 @@ def wait_online(container: str, timeout: int = 90) -> tuple[str, str]:
     deadline = time.time() + timeout
     last = "starting"
     while time.time() < deadline:
-        proc = subprocess.run(
-            ["podman", "exec", container, "tailscale", "status", "--json"],
-            capture_output=True,
-            text=True,
-        )
+        proc = podman.exec_in(container, "tailscale", "status", "--json")
         if proc.returncode == 0:
             try:
                 status = json.loads(proc.stdout)
@@ -386,16 +375,12 @@ def wait_online(container: str, timeout: int = 90) -> tuple[str, str]:
                     "tailscale rejected the auth key. Generate a new reusable, "
                     "ephemeral, pre-approved key and run: mcps init"
                 )
-        exists = subprocess.run(
-            ["podman", "container", "exists", container], capture_output=True
-        )
-        if exists.returncode != 0:
+        if not podman.container_exists(container):
             fail(f"the tailscale container exited. See: podman logs {container}")
         time.sleep(2)
     fail(
         f"tailscale did not come online within {timeout}s (state: {last}). See: podman logs {container}"
     )
-    raise AssertionError  # unreachable
 
 
 @app.command()
@@ -466,6 +451,207 @@ def init(
         or "[yellow]unknown - install Tailscale on this machine[/yellow]"
     )
     console.print(f"  tailnet: {tail}")
+
+
+def check_saved_tunnel(name: str, previous: dict[str, Any]) -> None:
+    """Reject broken saved tunnel settings before anything is fetched or removed."""
+    saved_id = previous["tunnel_id"]
+    saved_image = previous.get("tunnel_image", "")
+    try:
+        if not isinstance(saved_id, str) or not isinstance(saved_image, str):
+            raise tunnels.TunnelConfigurationError("invalid saved tunnel configuration")
+        tunnels.validate_id(saved_id)
+        tunnels.validate_image(saved_image)
+        if not podman.secret_get(podman.secret_name(name, "openai-key")):
+            raise tunnels.TunnelConfigurationError(
+                "the saved OpenAI tunnel has no runtime key. "
+                f"Run: mcps tunnel {name} --remove, then set the tunnel up again"
+            )
+    except tunnels.TunnelConfigurationError as exc:
+        fail(str(exc))
+
+
+def resolve_token(name: str, *, from_stdin: bool, rotate: bool) -> str:
+    """A public server's bearer token.
+
+    Kept stable across rebuilds so an already-configured client keeps working.
+    """
+    token = ""
+    if from_stdin:
+        token = sys.stdin.read().strip()
+        if not token:
+            fail("--token-stdin got nothing on stdin.")
+    elif not rotate:
+        token = podman.secret_get(podman.secret_name(name, "token"))
+    token = token or secrets.token_urlsafe(32)  # 256 bits, nothing human types it
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
+        fail(
+            "bearer token must contain 32-256 URL-safe letters, digits, underscores or hyphens"
+        )
+    return token
+
+
+def resolve_allowlist(
+    previous: dict[str, Any], allow: list[str], allow_file: Path | None
+) -> tuple[str, str]:
+    """A public server's IP policy and where it came from: (cidrs, source).
+
+    Opt in only where the proxy supplies a trustworthy source address.
+    """
+    allow_cidrs = ""
+    allow_source = ""
+    default_file = config.ALLOWLIST_PATH if config.ALLOWLIST_PATH.exists() else None
+    # A flag-less rebuild keeps a policy the user chose with --allow or
+    # --allow-file. One that came from the default file follows that file,
+    # and a private server has no policy of its own to carry over.
+    keep_saved = (
+        bool(previous.get("public"))
+        and "allow_cidrs" in previous
+        and (previous.get("allow_source") == "explicit" or default_file is None)
+    )
+    try:
+        if allow or allow_file:
+            allow_cidrs = access.resolve(allow, allow_file)
+            allow_source = "explicit"
+        elif keep_saved:
+            allow_cidrs = access.resolve(previous["allow_cidrs"].split(","), None)
+            allow_source = previous.get("allow_source", "")
+        else:
+            allow_cidrs = access.resolve([], default_file)
+            allow_source = "file" if default_file else ""
+    except (ValueError, OSError) as exc:
+        fail(str(exc))
+    return allow_cidrs, allow_source
+
+
+def _unquote(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def parse_env(env: list[str], env_file: Path | None) -> dict[str, str]:
+    """-e KEY=VALUE pairs, then an env file; -e wins over the file.
+
+    The file follows the usual dotenv shape: comments, blank lines, an optional
+    `export ` prefix and quotes around a value are all accepted.
+    """
+    pairs: dict[str, str] = {}
+    for item in env:
+        if "=" not in item:
+            fail(f"--env expects KEY=VALUE, got: {item}")
+        key, value = item.split("=", 1)
+        validate_env(key)
+        pairs[key] = value
+    if env_file:
+        for raw in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.removeprefix("export ").split("=", 1)
+            key = key.strip()
+            validate_env(key)
+            pairs.setdefault(key, _unquote(value))
+    return pairs
+
+
+def build_image(
+    target: str, name: str, *, ref: str, subdir: str, cmd: str, rebuild_base: bool
+) -> tuple[detect.Source, str, str]:
+    """Fetch the target, write its Containerfile and build it: (source, cmd, image)."""
+    console.print(f"[cyan]->[/cyan] fetching {target}")
+    try:
+        source = detect.fetch(target, name, ref or None, subdir or None)
+        install, run_cmd = detect.detect(source)
+    except detect.DetectError as exc:
+        fail(str(exc))
+    if cmd:
+        run_cmd = cmd
+    console.print(f"[cyan]->[/cyan] command: [bold]{run_cmd}[/bold]")
+
+    console.print("[cyan]->[/cyan] building image")
+    try:
+        podman.ensure_base_image(rebuild_base)
+    except podman.PodmanError as exc:
+        fail(str(exc))
+
+    template = (podman.RUNTIME / "mcp.Containerfile.tmpl").read_text(encoding="utf-8")
+    try:
+        containerfile = validation.build_file(source.context)
+    except ValueError as exc:
+        fail(str(exc))
+    containerfile.write_text(
+        template.replace("__BASE_IMAGE__", podman.BASE_IMAGE)
+        .replace("__WORKDIR__", source.workdir)
+        .replace("__INSTALL__", install)
+        .replace("__RUNCMD__", json.dumps(run_cmd)),
+        encoding="utf-8",
+    )
+    image = f"localhost/mcps-{name}:latest"
+    build = ("build", "-t", image, "-f", str(containerfile), str(source.context))
+    if podman.stream(*build) != 0:
+        fail(
+            "image build failed. Fix the build, or pass --cmd if the entrypoint was guessed wrong."
+        )
+    return source, run_cmd, image
+
+
+def start_tailscale(name: str, volume: str, ts_extra_args: str) -> None:
+    """The pod's Tailscale sidecar: userspace mode, state and serve config in a volume."""
+    pod = podman.pod_name(name)
+    env = {
+        "TS_HOSTNAME": nodename.wanted_hostname(name),
+        "TS_USERSPACE": "true",
+        "TS_STATE_DIR": "/var/lib/tailscale",
+        "TS_SERVE_CONFIG": "/var/lib/tailscale/serve.json",
+    }
+    if ts_extra_args:
+        env["TS_EXTRA_ARGS"] = ts_extra_args
+    env_args = [arg for key, value in env.items() for arg in ("-e", f"{key}={value}")]
+    podman.run(
+        *("run", "-d", "--pod", pod, "--name", f"{pod}-ts", "--restart", "always"),
+        *("--secret", f"{config.AUTHKEY_SECRET},type=env,target=TS_AUTHKEY"),
+        *env_args,
+        *("-v", f"{volume}:/var/lib/tailscale"),
+        podman.TS_IMAGE,
+    )
+
+
+def handshake(
+    name: str, url: str, token: str, allow_cidrs: str, *, has_companion: bool
+) -> str:
+    """Run a real MCP handshake against the published URL; return the server's name."""
+    console.print("[cyan]->[/cyan] handshaking with the server")
+    try:
+        return probe.initialize(url, token)
+    except probe.ProbeError as exc:
+        healthy = local_healthy(f"{podman.pod_name(name)}-app")
+        # A newly registered node takes a while to reach this machine's MagicDNS
+        # cache, and a tagged node stays invisible until an ACL grants access to
+        # the tag. Both are local resolution problems, not a broken server.
+        if healthy and exc.dns_failure:
+            err.print(
+                f"[yellow]![/yellow] {url} does not resolve from this machine yet."
+            )
+            err.print(
+                "  The server answers inside the pod, so this is DNS on your side:"
+            )
+            err.print(
+                "  a new node takes a moment, and a tagged node needs an ACL that"
+            )
+            err.print("  grants access to its tag, for example:")
+            err.print(
+                '  {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:mcp:443"]}'
+            )
+            return "not reachable from this machine yet"
+        report_broken(name, url, exc, healthy, allow_cidrs)
+        if has_companion and not companions.stays_running(name, fresh=True):
+            err.print(
+                "  Its companion container is not running. "
+                f"See: mcps logs {name} --companion"
+            )
+        raise typer.Exit(1) from None
 
 
 @app.command()
@@ -588,22 +774,7 @@ def add(
     previous = read_meta(name)
     if previous.get("tunnel_id"):
         # Validate before fetching/building or removing the working pod.
-        saved_id = previous["tunnel_id"]
-        saved_image = previous.get("tunnel_image", "")
-        try:
-            if not isinstance(saved_id, str) or not isinstance(saved_image, str):
-                raise tunnels.TunnelConfigurationError(
-                    "invalid saved tunnel configuration"
-                )
-            tunnels.validate_id(saved_id)
-            tunnels.validate_image(saved_image)
-            if not podman.secret_get(podman.secret_name(name, "openai-key")):
-                raise tunnels.TunnelConfigurationError(
-                    "the saved OpenAI tunnel has no runtime key. "
-                    f"Run: mcps tunnel {name} --remove, then set the tunnel up again"
-                )
-        except tunnels.TunnelConfigurationError as exc:
-            fail(str(exc))
+        check_saved_tunnel(name, previous)
     # Same rule for the companion: reject bad flags or saved settings up front.
     try:
         try:
@@ -640,63 +811,17 @@ def add(
     if exists and not force:
         fail(f"'{name}' already exists. Use --force to replace it, or mcps rm {name}.")
 
-    # Keep the token stable across rebuilds so an already-configured client keeps working.
-    token = ""
-    if public:
-        if token_stdin:
-            token = sys.stdin.read().strip()
-            if not token:
-                fail("--token-stdin got nothing on stdin.")
-        elif not new_token:
-            token = podman.secret_get(podman.secret_name(name, "token"))
-        token = token or secrets.token_urlsafe(32)  # 256 bits, nothing human types it
-        if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
-            fail(
-                "bearer token must contain 32-256 URL-safe letters, digits, underscores or hyphens"
-            )
+    token = (
+        resolve_token(name, from_stdin=token_stdin, rotate=new_token) if public else ""
+    )
 
-    # Opt in only where the proxy supplies a trustworthy source address.
-    allow_cidrs = ""
-    allow_source = ""
     if allow_file and allow:
         fail("use --allow-file or --allow, not both")
-    if public:
-        default_file = config.ALLOWLIST_PATH if config.ALLOWLIST_PATH.exists() else None
-        # A flag-less rebuild keeps a policy the user chose with --allow or
-        # --allow-file. One that came from the default file follows that file,
-        # and a private server has no policy of its own to carry over.
-        keep_saved = (
-            bool(previous.get("public"))
-            and "allow_cidrs" in previous
-            and (previous.get("allow_source") == "explicit" or default_file is None)
-        )
-        try:
-            if allow or allow_file:
-                allow_cidrs = access.resolve(allow, allow_file)
-                allow_source = "explicit"
-            elif keep_saved:
-                allow_cidrs = access.resolve(previous["allow_cidrs"].split(","), None)
-                allow_source = previous.get("allow_source", "")
-            else:
-                allow_cidrs = access.resolve([], default_file)
-                allow_source = "file" if default_file else ""
-        except (ValueError, OSError) as exc:
-            fail(str(exc))
+    allow_cidrs, allow_source = (
+        resolve_allowlist(previous, allow, allow_file) if public else ("", "")
+    )
 
-    pairs: dict[str, str] = {}
-    for item in env:
-        if "=" not in item:
-            fail(f"--env expects KEY=VALUE, got: {item}")
-        key, value = item.split("=", 1)
-        validate_env(key)
-        pairs[key] = value
-    if env_file:
-        for line in env_file.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                validate_env(key)
-                pairs.setdefault(key, value)
+    pairs = parse_env(env, env_file)
     validate_env_keys(set(previous.get("env_keys", [])) | set(pairs))
 
     # Before the build: a failed pull must not leave a new, never-run app image
@@ -708,44 +833,9 @@ def add(
         except podman.PodmanError as exc:
             fail(str(exc))
 
-    console.print(f"[cyan]->[/cyan] fetching {target}")
-    try:
-        source = detect.fetch(target, name, ref or None, subdir or None)
-        install, run_cmd = detect.detect(source)
-    except detect.DetectError as exc:
-        fail(str(exc))
-    if cmd:
-        run_cmd = cmd
-    console.print(f"[cyan]->[/cyan] command: [bold]{run_cmd}[/bold]")
-
-    console.print("[cyan]->[/cyan] building image")
-    try:
-        podman.ensure_base_image(rebuild_base)
-    except podman.PodmanError as exc:
-        fail(str(exc))
-
-    template = (podman.RUNTIME / "mcp.Containerfile.tmpl").read_text(encoding="utf-8")
-    try:
-        containerfile = validation.build_file(source.context)
-    except ValueError as exc:
-        fail(str(exc))
-    containerfile.write_text(
-        template.replace("__BASE_IMAGE__", podman.BASE_IMAGE)
-        .replace("__WORKDIR__", source.workdir)
-        .replace("__INSTALL__", install)
-        .replace("__RUNCMD__", json.dumps(run_cmd)),
-        encoding="utf-8",
+    source, run_cmd, image = build_image(
+        target, name, ref=ref, subdir=subdir, cmd=cmd, rebuild_base=rebuild_base
     )
-    image = f"localhost/mcps-{name}:latest"
-    if (
-        podman.stream(
-            "build", "-t", image, "-f", str(containerfile), str(source.context)
-        )
-        != 0
-    ):
-        fail(
-            "image build failed. Fix the build, or pass --cmd if the entrypoint was guessed wrong."
-        )
 
     console.print("[cyan]->[/cyan] starting pod")
     # Keep the working server until input validation and image build succeed.
@@ -787,31 +877,7 @@ def add(
             "--label",
             f"mcps.public={str(public).lower()}",
         )
-        extra = ("-e", f"TS_EXTRA_ARGS={ts_extra_args}") if ts_extra_args else ()
-        podman.run(
-            "run",
-            "-d",
-            "--pod",
-            pod,
-            "--name",
-            ts_container,
-            "--restart",
-            "always",
-            "--secret",
-            f"{config.AUTHKEY_SECRET},type=env,target=TS_AUTHKEY",
-            "-e",
-            f"TS_HOSTNAME={nodename.wanted_hostname(name)}",
-            "-e",
-            "TS_USERSPACE=true",
-            "-e",
-            "TS_STATE_DIR=/var/lib/tailscale",
-            "-e",
-            "TS_SERVE_CONFIG=/var/lib/tailscale/serve.json",
-            *extra,
-            "-v",
-            f"{volume}:/var/lib/tailscale",
-            podman.TS_IMAGE,
-        )
+        start_tailscale(name, volume, ts_extra_args)
         env_keys = store_env(name, pairs, previous)
         if token:
             podman.secret_set(podman.secret_name(name, "token"), token)
@@ -889,36 +955,7 @@ def add(
             name, {**read_meta(name), "url": url, "public_url": exposed, "ip": ip}
         )
 
-    console.print("[cyan]->[/cyan] handshaking with the server")
-    try:
-        server_name = probe.initialize(url, token)
-    except probe.ProbeError as exc:
-        healthy = local_healthy(f"{pod}-app")
-        # A newly registered node takes a while to reach this machine's MagicDNS
-        # cache, and a tagged node stays invisible until an ACL grants access to
-        # the tag. Both are local resolution problems, not a broken server.
-        if healthy and exc.dns_failure:
-            err.print(
-                f"[yellow]![/yellow] {url} does not resolve from this machine yet."
-            )
-            err.print(
-                "  The server answers inside the pod, so this is DNS on your side:"
-            )
-            err.print(
-                "  a new node takes a moment, and a tagged node needs an ACL that grants"
-            )
-            err.print(
-                '  access to its tag, e.g. {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:mcp:443"]}'
-            )
-            server_name = "not reachable from this machine yet"
-        else:
-            report_broken(name, url, exc, healthy, allow_cidrs)
-            if sidecar and not companions.stays_running(name, fresh=True):
-                err.print(
-                    f"  Its companion container is not running. See: mcps logs {name} --companion"
-                )
-            raise typer.Exit(1) from None
-
+    server_name = handshake(name, url, token, allow_cidrs, has_companion=bool(sidecar))
     if previous.get("tunnel_id") and not tunnels.wait_ready(name):
         fail(
             f"MCP server is running, but its OpenAI tunnel is not ready. See: mcps logs {name} --tunnel"

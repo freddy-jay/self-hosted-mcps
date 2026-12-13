@@ -128,8 +128,9 @@ function authorise(req) {
   if (!TOKEN) return req.url;
   const match = /^\/mcp\/([^/?]+)(.*)$/.exec(req.url);
   if (match && constantEquals(match[1], TOKEN)) return `/mcp${match[2]}`;
+  // The auth scheme name is case-insensitive (RFC 9110), the token is not.
   const header = req.headers.authorization || "";
-  if (header.startsWith("Bearer ") && constantEquals(header.slice(7), TOKEN)) {
+  if (/^bearer /i.test(header) && constantEquals(header.slice(7).trim(), TOKEN)) {
     return req.url;
   }
   return null;

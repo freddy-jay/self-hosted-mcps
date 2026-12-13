@@ -16,8 +16,10 @@ RUNTIME = Path(__file__).parent / "runtime"
 # An image that already carries this tag is reused as it is. Bump the tag with
 # every change to what base.Containerfile copies in, or rebuilt servers keep the
 # old gateway and bridge without a word (tests/test_runtime_image.py enforces it).
-BASE_IMAGE = os.environ.get("MCPS_BASE_IMAGE", "localhost/mcps-base:4")
-TS_IMAGE = os.environ.get("MCPS_TS_IMAGE", "docker.io/tailscale/tailscale:latest")
+BASE_IMAGE = os.environ.get("MCPS_BASE_IMAGE", "localhost/mcps-base:5")
+# Pinned so a rebuild never picks up a Tailscale release nobody has tried here.
+# Raise it deliberately; MCPS_TS_IMAGE overrides it.
+TS_IMAGE = os.environ.get("MCPS_TS_IMAGE", "docker.io/tailscale/tailscale:v1.106.5")
 POD_PREFIX = "mcps-"
 
 
@@ -38,6 +40,22 @@ def run(
         err = (proc.stderr or proc.stdout or "").strip()
         raise PodmanError(f"podman {' '.join(args)} failed:\n{err}")
     return (proc.stdout or "").strip()
+
+
+def exec_in(container: str, *command: str) -> subprocess.CompletedProcess[str]:
+    """Run a command inside a container; the caller reads its result."""
+    return subprocess.run(
+        ["podman", "exec", container, *command], capture_output=True, text=True
+    )
+
+
+def container_exists(name: str) -> bool:
+    return (
+        subprocess.run(
+            ["podman", "container", "exists", name], capture_output=True
+        ).returncode
+        == 0
+    )
 
 
 def stream(*args: str) -> int:

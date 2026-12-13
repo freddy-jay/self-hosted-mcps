@@ -33,6 +33,16 @@ class DevelopmentSafetyTests(unittest.TestCase):
                     invoke_development_cli(command)
                 dispatch.assert_not_called()
 
+    def test_read_only_commands_run_from_a_checkout(self) -> None:
+        for command in (["ls"], ["doctor"], ["logs", "safe", "-f"], ["client", "safe"]):
+            with (
+                self.subTest(command=command),
+                patch.dict(os.environ, {}, clear=True),
+                patch.object(cli, "app") as dispatch,
+            ):
+                invoke_development_cli(command)
+            dispatch.assert_called_once()
+
     def test_explicit_development_opt_in_allows_dispatch(self) -> None:
         with (
             patch.dict(os.environ, {"MCPS_ALLOW_LIVE_CHANGES": "1"}),
