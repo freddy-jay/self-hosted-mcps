@@ -12,6 +12,7 @@ COPY package.json package-lock.json /opt/mcps-bridge/
 RUN npm ci --prefix /opt/mcps-bridge --omit=dev --ignore-scripts
 
 COPY gateway.js /usr/local/lib/mcps-gateway.js
+COPY oauth.js /usr/local/lib/mcps-oauth.js
 
 ENV UV_LINK_MODE=copy \
     UV_PYTHON_INSTALL_DIR=/opt/uv-python \

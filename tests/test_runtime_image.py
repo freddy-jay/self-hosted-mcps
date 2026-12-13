@@ -5,10 +5,10 @@ import unittest
 from mcps import podman
 
 # What base.Containerfile copies into the shared runtime image.
-BAKED_IN = ("base.Containerfile", "gateway.js", "package.json", "package-lock.json")
+BAKED_IN = ("base.Containerfile", "gateway.js", "oauth.js", "package.json", "package-lock.json")
 
 # Change these two together, and only together with the tag in podman.py.
-TAG = "localhost/mcps-base:5"
+TAG = "localhost/mcps-base:6"
 CONTENT_SHA256 = "b74cc9ed34aaa60f0fab7c20d1cf26afaaca6a9d30da775648f30e3c7339fd57"
 
 

@@ -22,7 +22,9 @@ function gateway(env = {}) {
     },
   };
   const context = {
+    __dirname: '/usr/local/lib',
     require(name) {
+      if (name === '/usr/local/lib/mcps-oauth.js') return require('../src/mcps/runtime/oauth.js');
       if (name === 'node:http') return http;
       if (name === 'node:child_process') return { spawn(cmd, args, opts) {
         state.child = { cmd, args, opts }; return new EventEmitter();
