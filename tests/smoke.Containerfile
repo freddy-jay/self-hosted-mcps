@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=localhost/mcps-audit-runtime:20260905
+ARG BASE_IMAGE=localhost/mcps-base:ci
 FROM ${BASE_IMAGE}
 COPY tests /tests
 # Run the smoke test as the user the app containers run as.

@@ -1,4 +1,5 @@
 """End-to-end check: a real MCP initialize handshake over the tailnet URL."""
+
 from __future__ import annotations
 
 import json
@@ -6,6 +7,9 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from email.message import Message
+from http.client import HTTPResponse
+from typing import IO, Any, cast
 
 INITIALIZE = {
     "jsonrpc": "2.0",
@@ -20,30 +24,43 @@ INITIALIZE = {
 
 
 class ProbeError(RuntimeError):
-    def __init__(self, message: str, *, status_code: int | None = None, dns_failure: bool = False):
+    def __init__(
+        self, message: str, *, status_code: int | None = None, dns_failure: bool = False
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.dns_failure = dns_failure
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: Message,
+        newurl: str,
+    ) -> None:
         # Even a 302 can copy Authorization to a different origin.
         return None
 
 
-def _open(request, timeout):
-    return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
+def _open(request: urllib.request.Request, timeout: float) -> HTTPResponse:
+    opener = urllib.request.build_opener(_NoRedirect())
+    return cast(HTTPResponse, opener.open(request, timeout=timeout))
 
 
-def _post(url: str, payload: dict, headers: dict[str, str], timeout: int = 25):
+def _post(
+    url: str, payload: dict[str, Any], headers: dict[str, str], timeout: int = 25
+) -> HTTPResponse:
     request = urllib.request.Request(
         url, data=json.dumps(payload).encode(), headers=headers, method="POST"
     )
     return _open(request, timeout)
 
 
-def _payload(body: str) -> dict:
+def _payload(body: str) -> dict[str, Any]:
     text = body
     for line in body.splitlines():
         if line.startswith("data:"):
@@ -64,9 +81,15 @@ def _parse(body: str) -> str:
         raise ProbeError("MCP initialize returned an error; inspect the server logs")
     result = data.get("result")
     info = result.get("serverInfo") if isinstance(result, dict) else None
-    if data.get("id") != 1 or not isinstance(info, dict) or not isinstance(info.get("name"), str):
+    if (
+        data.get("id") != 1
+        or not isinstance(info, dict)
+        or not isinstance(info.get("name"), str)
+    ):
         raise ProbeError("invalid MCP initialize result")
-    return " ".join(str(value) for value in [info["name"], info.get("version", "")] if value)
+    return " ".join(
+        str(value) for value in [info["name"], info.get("version", "")] if value
+    )
 
 
 def initialize(url: str, token: str = "", attempts: int = 12, gap: float = 5.0) -> str:
@@ -100,7 +123,9 @@ def initialize(url: str, token: str = "", attempts: int = 12, gap: float = 5.0) 
                 raise last from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
-            last = ProbeError(str(reason), dns_failure=isinstance(reason, socket.gaierror))
+            last = ProbeError(
+                str(reason), dns_failure=isinstance(reason, socket.gaierror)
+            )
         except ProbeError as exc:
             last = exc
         if attempt < attempts - 1:
@@ -121,7 +146,9 @@ def resolves_publicly(hostname: str) -> bool | None:
     """
     for record in ("A", "AAAA"):
         url = f"https://dns.google/resolve?name={hostname}&type={record}"
-        request = urllib.request.Request(url, headers={"Accept": "application/dns-json"})
+        request = urllib.request.Request(
+            url, headers={"Accept": "application/dns-json"}
+        )
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 answer = json.loads(response.read().decode("utf-8"))
@@ -138,17 +165,32 @@ def _list_tools(url: str, headers: dict[str, str], session: str) -> None:
     if session:
         call_headers["mcp-session-id"] = session
     try:
-        _post(url, {"jsonrpc": "2.0", "method": "notifications/initialized"}, call_headers).close()
-        with _post(url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, call_headers) as response:
+        _post(
+            url, {"jsonrpc": "2.0", "method": "notifications/initialized"}, call_headers
+        ).close()
+        with _post(
+            url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, call_headers
+        ) as response:
             body = _payload(response.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
-        raise ProbeError(f"listing tools failed: HTTP {exc.code} {exc.reason}", status_code=exc.code) from None
+        raise ProbeError(
+            f"listing tools failed: HTTP {exc.code} {exc.reason}", status_code=exc.code
+        ) from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        reason = getattr(exc, 'reason', exc)
-        raise ProbeError(f"listing tools failed: {reason}", dns_failure=isinstance(reason, socket.gaierror)) from None
+        reason = getattr(exc, "reason", exc)
+        raise ProbeError(
+            f"listing tools failed: {reason}",
+            dns_failure=isinstance(reason, socket.gaierror),
+        ) from None
 
     if "error" in body:
-        raise ProbeError("the server accepted a connection but its tools are unavailable; inspect the server logs")
+        raise ProbeError(
+            "the server accepted a connection but its tools are unavailable; inspect the server logs"
+        )
     result = body.get("result")
-    if body.get("id") != 2 or not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+    if (
+        body.get("id") != 2
+        or not isinstance(result, dict)
+        or not isinstance(result.get("tools"), list)
+    ):
         raise ProbeError("invalid MCP tools/list result")

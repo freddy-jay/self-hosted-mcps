@@ -1,4 +1,5 @@
 """Reads the host tailscale client, only to learn the tailnet's MagicDNS suffix."""
+
 from __future__ import annotations
 
 import json
@@ -39,6 +40,6 @@ def magic_dns_suffix() -> str | None:
         return None
     suffix = status.get("MagicDNSSuffix")
     if suffix:
-        return suffix.strip(".")
+        return str(suffix).strip(".")
     dns = (status.get("Self") or {}).get("DNSName", "")
     return dns.strip(".").split(".", 1)[1] if "." in dns else None

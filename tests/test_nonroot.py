@@ -8,7 +8,9 @@ class NonRootRuntimeTests(unittest.TestCase):
     """The hosted server and the gateway must not run as root in the app container."""
 
     def test_app_image_switches_to_unprivileged_user_before_cmd(self) -> None:
-        template = (podman.RUNTIME / "mcp.Containerfile.tmpl").read_text(encoding="utf-8")
+        template = (podman.RUNTIME / "mcp.Containerfile.tmpl").read_text(
+            encoding="utf-8"
+        )
         users = re.findall(r"^USER\s+(\S+)", template, re.MULTILINE)
         self.assertEqual(users, ["mcp"])
         # The install step still runs as root: USER comes after it, before CMD.

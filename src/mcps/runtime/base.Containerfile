@@ -6,7 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       git ca-certificates curl python3 python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /uvx /usr/local/bin/
 
 COPY package.json package-lock.json /opt/mcps-bridge/
 RUN npm ci --prefix /opt/mcps-bridge --omit=dev --ignore-scripts
