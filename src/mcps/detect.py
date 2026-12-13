@@ -1,25 +1,30 @@
 """Turn a target (GitHub repo, npm package, PyPI package) into build inputs."""
+
 from __future__ import annotations
 
-import json
 import hashlib
+import json
+import os
 import re
-import shutil
 import shlex
+import shutil
+import stat
 import subprocess
+import sys
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import SRC_DIR
-from . import validation
+from mcps import validation
+from mcps.config import SRC_DIR
 
 VENV = "/opt/venv"
 
 
 def py_install(target: str, requires_python: str = "") -> str:
     """uv fetches the interpreter the project asks for, rather than the base image's."""
-    version = f' --python {shlex.quote(requires_python)}' if requires_python else ""
+    version = f" --python {shlex.quote(requires_python)}" if requires_python else ""
     return f"uv venv{version} {VENV} && VIRTUAL_ENV={VENV} uv pip install {target}"
 
 
@@ -29,21 +34,24 @@ class DetectError(RuntimeError):
 
 def force_rmtree(path: Path) -> None:
     """rmtree that survives the read-only files git leaves under .git on Windows."""
-    def clear_readonly(func, target, _exc):
-        import os
-        import stat
 
+    def clear_readonly(
+        func: Callable[[str], object], target: str, _exc: object
+    ) -> None:
         os.chmod(target, stat.S_IWRITE)
         func(target)
 
-    shutil.rmtree(path, onerror=clear_readonly)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=clear_readonly)
+    else:
+        shutil.rmtree(path, onerror=clear_readonly)
 
 
 @dataclass
 class Source:
     name: str
     origin: str
-    context: Path      # build context: the repo root, so monorepo configs resolve
+    context: Path  # build context: the repo root, so monorepo configs resolve
     workdir: str = "."  # path inside the repo the server actually lives at
 
     @property
@@ -59,8 +67,12 @@ def default_name(target: str) -> str:
     slug = re.sub(r"[^a-z0-9-]+", "-", stem.lower()).strip("-")
     slug = slug or "mcp"
     if len(slug) > 59:
-        slug = slug[:40].rstrip("-") + "-" + hashlib.sha256(slug.encode()).hexdigest()[:8]
-    slug = "-".join("environment" if part == "env" else part for part in slug.split("-"))
+        slug = (
+            slug[:40].rstrip("-") + "-" + hashlib.sha256(slug.encode()).hexdigest()[:8]
+        )
+    slug = "-".join(
+        "environment" if part == "env" else part for part in slug.split("-")
+    )
     # A repo name should never force the user to learn reserved-name rules.
     if len(slug) > 59:
         slug = "mcp-" + hashlib.sha256(slug.encode()).hexdigest()[:12]
@@ -70,7 +82,9 @@ def default_name(target: str) -> str:
         return validation.server_name(slug + "-mcp")
 
 
-def fetch(target: str, name: str, ref: str | None = None, subdir: str | None = None) -> Source:
+def fetch(
+    target: str, name: str, ref: str | None = None, subdir: str | None = None
+) -> Source:
     try:
         context = validation.source_path(SRC_DIR, name)
         workdir = validation.workdir(subdir or ".")
@@ -85,13 +99,21 @@ def fetch(target: str, name: str, ref: str | None = None, subdir: str | None = N
         (context / ".mcps-package").write_text(target, encoding="utf-8")
         return Source(name=name, origin=target, context=context)
 
-    url = target if "://" in target or target.startswith("git@") else f"https://github.com/{target}"
+    url = (
+        target
+        if "://" in target or target.startswith("git@")
+        else f"https://github.com/{target}"
+    )
     clone = ["git", "clone", "--depth", "1", "--recurse-submodules"]
     if ref:
         clone += ["--branch", ref]
-    proc = subprocess.run([*clone, "--", url, str(context)], capture_output=True, text=True)
+    proc = subprocess.run(
+        [*clone, "--", url, str(context)], capture_output=True, text=True
+    )
     if proc.returncode != 0:
-        raise DetectError(f"clone failed: {proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else url}")
+        raise DetectError(
+            f"clone failed: {proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else url}"
+        )
     force_rmtree(context / ".git")
 
     if not (context / workdir).resolve().is_relative_to(context.resolve()):
@@ -140,7 +162,9 @@ def _node(root: Path) -> tuple[str, str]:
         entry = next(iter(entry.values()), None)
     entry = entry or data.get("main")
     if not entry:
-        raise DetectError("package.json has no `bin` or `main`; pass --cmd with the stdio command to run.")
+        raise DetectError(
+            "package.json has no `bin` or `main`; pass --cmd with the stdio command to run."
+        )
     return install, f"node -- {shlex.quote('./' + str(entry).removeprefix('./'))}"
 
 
@@ -153,7 +177,9 @@ def _python(root: Path) -> tuple[str, str]:
         return install, shlex.quote(f"{VENV}/bin/{next(iter(scripts))}")
     name = project.get("name")
     if not name:
-        raise DetectError("pyproject.toml has no [project.scripts] or name; pass --cmd.")
+        raise DetectError(
+            "pyproject.toml has no [project.scripts] or name; pass --cmd."
+        )
     return install, f"{VENV}/bin/python -m {shlex.quote(name.replace('-', '_'))}"
 
 

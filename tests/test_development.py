@@ -17,9 +17,9 @@ def invoke_development_cli(argv: list[str]) -> None:
 class DevelopmentSafetyTests(unittest.TestCase):
     def test_checkout_entrypoint_blocks_commands_before_dispatch(self) -> None:
         for command in (
-            ["tunnel", "bring"],
-            ["restart", "bring"],
-            ["rm", "bring"],
+            ["tunnel", "example"],
+            ["restart", "example"],
+            ["rm", "example"],
             ["init"],
             ["init", "--tags", "--help"],
             ["add", "pypi:example", "--cmd", "--help"],

@@ -1,30 +1,46 @@
 """Credential-free setup for OpenAI clients of the existing MCP transport."""
+
 import json
+from typing import Any
 from urllib.parse import urlsplit
 
 from mcps.validation import server_name
 
 
-def render(name: str, meta: dict, client: str) -> str:
+def render(name: str, meta: dict[str, Any], client: str) -> str:
     server_name(name)
     url = meta.get("url", "")
     parsed = urlsplit(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+    ):
         raise ValueError("server has no valid HTTP endpoint; run mcps add first")
     public = bool(meta.get("public"))
     variable = "MCPS_" + name.upper().replace("-", "_") + "_TOKEN"
     if client == "codex":
-        lines = [f'[mcp_servers.{json.dumps(name)}]', f'url = {json.dumps(url)}']
+        lines = [f"[mcp_servers.{json.dumps(name)}]", f"url = {json.dumps(url)}"]
         if public:
-            lines.append(f'bearer_token_env_var = {json.dumps(variable)}')
+            lines.append(f"bearer_token_env_var = {json.dumps(variable)}")
         return "\n".join(lines)
     if client == "openai":
         if not public or parsed.scheme != "https":
-            raise ValueError("this direct-URL API example needs --public; for private OpenAI access use mcps tunnel NAME and the Secure MCP Tunnel guide")
-        tool = {"type": "mcp", "server_label": name.replace("-", "_"),
-                "server_url": url, "require_approval": "always"}
+            raise ValueError(
+                "this direct-URL API example needs --public; for private OpenAI access use mcps tunnel NAME and the Secure MCP Tunnel guide"
+            )
+        tool = {
+            "type": "mcp",
+            "server_label": name.replace("-", "_"),
+            "server_url": url,
+            "require_approval": "always",
+        }
         payload = json.dumps(tool, indent=4)
-        payload = payload[:-2] + f',\n    "authorization": os.environ[{json.dumps(variable)}]\n}}'
+        payload = (
+            payload[:-2]
+            + f',\n    "authorization": os.environ[{json.dumps(variable)}]\n}}'
+        )
         return (
             "import os\nfrom openai import OpenAI\n\n"
             "# Install: pip install openai\n"
