@@ -4,8 +4,7 @@ The installed `mcps` CLI and existing MCP pods are production, even when hosted
 on this development machine. Ordinary development is not permission to deploy.
 
 - Use the repository virtual environment, temporary metadata, and mocked Podman
-  calls for unit tests. Never use Bring!, SEC EDGAR, or other existing servers as
-  development fixtures.
+  calls for unit tests. Never use existing servers as development fixtures.
 - Run container integration tests only in a disposable Podman machine/connection,
   with separate `MCPS_HOME`. A separate state directory or server name alone does
   not isolate shared images, secrets, volumes, or autostart settings.

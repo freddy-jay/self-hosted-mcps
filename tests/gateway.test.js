@@ -93,6 +93,12 @@ test('valid bearer and URL tokens work; bad tokens and health probes require aut
   assert.equal(g.forwarded.length, 2);
   assert.equal(g.forwarded[1].path, `/${BRIDGE}/mcp`);
 });
+test('the bearer scheme is case-insensitive but the token is not', () => {
+  const g = gateway();
+  g.request('/mcp', { authorization: 'bearer test-token' });
+  assert.equal(g.forwarded.length, 1);
+  assert.equal(g.request('/mcp', { authorization: 'Bearer TEST-TOKEN' }), 401);
+});
 test('the trusted rightmost address wins; gateway binds only loopback', () => {
   const g = gateway({ MCP_ALLOW_CIDRS: '192.0.2.0/24' });
   assert.equal(g.request('/mcp', { 'x-forwarded-for': '192.0.2.3, 203.0.113.1' }), 403);

@@ -13,15 +13,14 @@ rotate upstream API keys at their provider.
   mount the host filesystem or container socket into hosted servers.
 - Tailnet-only servers rely on Tailscale ACLs and have no application bearer
   check. Restrict access to your identity on shared tailnets. Public mode routes
-  all HTTPS traffic through the bearer gateway, including tailnet callers.
-- Tailscale's userspace mode forwards a tailnet connection on any port to the
-  same port on pod loopback, so the bridge port 8081 is reachable from tailnet
-  devices your ACLs allow on every port (for example `tag:mcp:*`). The bridge
-  therefore serves MCP only under a random secret path, stored as a Podman secret
-  and known to the gateway and the OpenAI tunnel; every route on 443 or 80 goes
-  through the gateway. Servers built before this change keep serving `/mcp` on
-  8081 until rebuilt with `mcps add --force`. Granting only `tag:mcp:443` in your
-  ACLs remains the stronger control.
+  all traffic on port 443 through the bearer gateway, including tailnet callers.
+  Tailscale's userspace mode forwards a tailnet connection on any port to pod
+  loopback, so a device allowed `tag:mcp:*` can reach the bridge on 8081. The
+  bridge therefore serves MCP only under a random secret path, kept as a Podman
+  secret and known to the gateway and the OpenAI tunnel; every route on 443 or
+  80 goes through the gateway. Servers built before this change serve `/mcp` on
+  8081 until rebuilt with `mcps add --force`. Granting only `tag:mcp:443` (see
+  docs/public-access.md) remains the stronger control. Funnel carries 443 only.
 - Public servers use a shared bearer credential, not OAuth or per-user scopes.
   Anyone holding the token can invoke the server's tools. Keep client approvals
   enabled, especially for write tools; server output can contain prompt injection.
@@ -56,12 +55,13 @@ to apply gateway changes. Existing containers are not updated by pulling source.
 Preserve the server's original flags, especially `--public`, environment and
 allowlist settings. Rotation recreates the app container and interrupts sessions.
 
-The bridge and its transitive npm dependencies are locked; `qs` is overridden to
-6.16.0 to fix the vulnerable range reported by npm audit. Bridge traffic logging
+The bridge and its transitive npm dependencies are locked; `cross-spawn` and `qs`
+are overridden in `package.json` to versions that clear npm audit. Bridge traffic logging
 is disabled to avoid persisting tool arguments/results; idle sessions expire
-after a day. OS images, uv and third-party server dependencies
-still require regular updates and scanning; pin image digests in deployments
-that need reproducibility. A passed test suite is not a security certification.
+after a day. The Tailscale and uv images are pinned to versions and raised
+deliberately. The Node base image, OS packages and third-party server
+dependencies still need regular updates and scanning; pin image digests in
+deployments that need reproducibility. A passed test suite is not a security certification.
 
 ## Repository controls
 
@@ -70,11 +70,10 @@ successful CI, resolved review conversations, and block force pushes/deletion.
 A separate rule restricts merges to the owner through PRs and requires code-owner
 review. Only that user may bypass the review rule to merge their own PR, since
 GitHub prohibits self-approval. The separate PR/CI rule has no bypass actors.
-CODEOWNERS is enforced from the base branch, so its new policy takes effect
-after the initial security PR is merged. GitHub settings must be configured;
-merely adding this document or CODEOWNERS does not enable protections.
+These protections are GitHub settings; this document and CODEOWNERS only
+describe them.
 
 CI uses read-only permissions, no saved checkout credentials, and no secrets for
-fork PR tests. GitHub Actions cannot approve PRs. Dependabot checks Python, bridge npm and
-Actions dependencies weekly. Review third-party code and dependency changes
+fork PR tests. GitHub Actions cannot approve PRs. Dependabot checks Python, bridge npm, runtime
+image and Actions dependencies weekly. Review third-party code and dependency changes
 before running them with production credentials.

@@ -1,9 +1,13 @@
 FROM __BASE_IMAGE__
 
-COPY . /app
+# The server may create files next to its code (a database, a cache), so the
+# unprivileged user owns the copied tree; what the install adds stays root's.
+COPY --chown=mcp:mcp . /app
 WORKDIR /app/__WORKDIR__
 RUN __INSTALL__
 
-ENV MCP_CMD=__RUNCMD__
+ENV MCP_CMD=__RUNCMD__ \
+    HOME=/home/mcp
+USER mcp
 EXPOSE 8080
 CMD ["node", "/usr/local/lib/mcps-gateway.js"]

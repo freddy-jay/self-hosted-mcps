@@ -8,6 +8,7 @@ Two independent pieces have to be in place, and only the first exists by default
   the machine on Windows and macOS the podman VM itself does not start at login,
               so nothing can come back until it does.
 """
+
 from __future__ import annotations
 
 import os
@@ -15,7 +16,7 @@ import platform
 import subprocess
 from pathlib import Path
 
-from . import podman
+from mcps import podman
 
 # `podman machine ssh` lands without a user session, and the machine image ships
 # ~/.config/systemd owned by root, so both have to be fixed before systemctl --user works.
@@ -41,14 +42,18 @@ def set_containers(enable: bool) -> None:
     if podman.machine_exists():
         podman.machine_ssh(f"{USER_CTL} {action} {RESTART_UNIT}")
     else:
-        subprocess.run(["systemctl", "--user", *action.split(), RESTART_UNIT], capture_output=True)
+        subprocess.run(
+            ["systemctl", "--user", *action.split(), RESTART_UNIT], capture_output=True
+        )
 
 
 # --- the machine, on the host ----------------------------------------------
 
 
 def _systemd_user_enabled(unit: str) -> bool:
-    proc = subprocess.run(["systemctl", "--user", "is-enabled", unit], capture_output=True, text=True)
+    proc = subprocess.run(
+        ["systemctl", "--user", "is-enabled", unit], capture_output=True, text=True
+    )
     return proc.stdout.strip() == "enabled"
 
 
@@ -69,7 +74,15 @@ def machine_enabled() -> bool:
 def _startup_script() -> Path:
     """A logon-scoped Startup entry, because a scheduled ONLOGON task needs admin."""
     appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / STARTUP_ENTRY
+    return (
+        Path(appdata)
+        / "Microsoft"
+        / "Windows"
+        / "Start Menu"
+        / "Programs"
+        / "Startup"
+        / STARTUP_ENTRY
+    )
 
 
 def _launch_agent() -> Path:
@@ -108,10 +121,16 @@ def set_machine(enable: bool) -> str:
                 "[Install]\nWantedBy=default.target\n",
                 encoding="utf-8",
             )
-            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
-            subprocess.run(["systemctl", "--user", "enable", UNIT_NAME], capture_output=True)
+            subprocess.run(
+                ["systemctl", "--user", "daemon-reload"], capture_output=True
+            )
+            subprocess.run(
+                ["systemctl", "--user", "enable", UNIT_NAME], capture_output=True
+            )
         else:
-            subprocess.run(["systemctl", "--user", "disable", UNIT_NAME], capture_output=True)
+            subprocess.run(
+                ["systemctl", "--user", "disable", UNIT_NAME], capture_output=True
+            )
             unit.unlink(missing_ok=True)
         return f"systemd user unit {UNIT_NAME}"
 
