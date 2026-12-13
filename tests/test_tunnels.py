@@ -170,6 +170,11 @@ class TunnelTests(unittest.TestCase):
             patch.object(podman, "pod_exists", return_value=True),
             patch.object(podman, "run", side_effect=run),
             patch.object(podman, "secret_set") as secret,
+            patch.object(
+                podman,
+                "secret_get",
+                side_effect=lambda n: "p" * 43 if n == "mcps-safe-bridge" else "",
+            ),
             patch.object(config, "load", return_value={"https": False}),
             patch.object(podman, "write_serve_config") as serve,
             patch.object(tunnels, "wait_ready", return_value=True),
@@ -185,9 +190,14 @@ class TunnelTests(unittest.TestCase):
             self.assertEqual(meta[key], value, key)
         self.assertEqual(meta["tunnel_id"], "tunnel_" + "a" * 32)
         self.assertNotIn("test-secret", json.dumps(meta) + result.output + repr(calls))
-        secret.assert_called_once_with("mcps-safe-openai-key", "test-secret")
+        secret.assert_any_call("mcps-safe-openai-key", "test-secret")
+        # The tunnel reaches the bridge under its secret path, passed as a secret.
+        secret.assert_any_call(
+            "mcps-safe-bridge-url", f"http://127.0.0.1:8081/{'p' * 43}/mcp"
+        )
         sidecar = next(c for c in calls if "mcps-safe-tunnel" in c and "-d" in c)
-        self.assertIn("MCP_SERVER_URL=http://127.0.0.1:8081/mcp", sidecar)
+        self.assertIn("mcps-safe-bridge-url,type=env,target=MCP_SERVER_URL", sidecar)
+        self.assertNotIn("p" * 43, repr(sidecar))
         self.assertIn("HEALTH_LISTEN_ADDR=127.0.0.1:8082", sidecar)
         self.assertIn(
             "mcps-safe-openai-key,type=env,target=CONTROL_PLANE_API_KEY", sidecar

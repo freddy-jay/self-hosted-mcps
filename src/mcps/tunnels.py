@@ -46,6 +46,16 @@ def start(name: str, *, tunnel_id: str, image: str) -> None:
     identity = validate_id(tunnel_id)
     validate_image(image)
     pod = podman.pod_name(name)
+    # The bridge serves MCP under its secret path; a server built before that
+    # existed has none and still serves /mcp.
+    bridge = podman.secret_get(podman.secret_name(name, "bridge"))
+    url_secret = podman.secret_name(name, "bridge-url")
+    podman.secret_set(
+        url_secret,
+        f"http://127.0.0.1:8081/{bridge}/mcp"
+        if bridge
+        else "http://127.0.0.1:8081/mcp",
+    )
     podman.run(
         "run",
         "-d",
@@ -59,8 +69,8 @@ def start(name: str, *, tunnel_id: str, image: str) -> None:
         f"{podman.secret_name(name, 'openai-key')},type=env,target=CONTROL_PLANE_API_KEY",
         "-e",
         f"CONTROL_PLANE_TUNNEL_ID={identity}",
-        "-e",
-        "MCP_SERVER_URL=http://127.0.0.1:8081/mcp",
+        "--secret",
+        f"{url_secret},type=env,target=MCP_SERVER_URL",
         "-e",
         "MCP_STARTUP_WAIT_TIMEOUT=60s",
         "-e",

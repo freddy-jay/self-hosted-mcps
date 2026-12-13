@@ -392,23 +392,25 @@ images often need them; treat its image as you would the server's own code.
 One pod per server, with containers sharing a network namespace:
 
 - **tailscale** (userspace mode, no `/dev/net/tun` needed) joins your tailnet as
-  `mcp-<name>` and serves HTTPS on 443 → `127.0.0.1:8081` for private
-  servers, or → `127.0.0.1:8080` with `AllowFunnel` for public servers.
+  `mcp-<name>` and serves HTTPS on 443 → the gateway on `127.0.0.1:8080`,
+  with `AllowFunnel` for public servers.
 - **app** runs a small node gateway on 8080 that spawns
   [supergateway](https://github.com/supercorp-ai/supergateway) on 8081 — which
-  wraps the MCP server's stdio into streamable HTTP at `/mcp` — and fronts it
+  wraps the MCP server's stdio into streamable HTTP under a secret path — and fronts it
   with the allowlist and bearer checks, passing SSE straight through. Each MCP
   session gets its own server process, reaped after a day without requests. The
   bridge answers 404 for a session it no longer has, which is the MCP signal
   for a client to start a new one.
 - **tunnel** (optional) runs OpenAI's tunnel client, forwarding outbound tunnel
-  work to `127.0.0.1:8081/mcp`; local health and polling checks use port 8082.
+  work to the bridge's secret path on 8081; local health and polling checks use port 8082.
 - **companion** (optional) runs an image you name with `--companion`, for a
   program the MCP server talks to over the pod's loopback.
 
-Traffic from your tailnet reaches 8081 directly, since Tailscale ACLs already
-gate it. Public mode sends all traffic through the gateway on 443, so it always requires
-a token and applies any configured IP allowlist.
+Private servers need no token at the gateway, since Tailscale ACLs already
+gate them. Public mode sends all traffic through the gateway on 443, so it always requires
+a token and applies any configured IP allowlist. The bridge on 8081 serves MCP
+only under a random path that the gateway adds, because Tailscale forwards
+tailnet connections on any port to the pod, 8081 included.
 
 Both are built on one shared runtime image (`mcps-base`) carrying node, python,
 uv and the bridge, so a repo needs no Dockerfile of its own. `add` detects the

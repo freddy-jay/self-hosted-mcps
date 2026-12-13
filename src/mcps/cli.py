@@ -54,23 +54,24 @@ def read_meta(name: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-BRIDGE_PORT = 8081   # supergateway, ungated
+BRIDGE_PORT = 8081   # supergateway, MCP only under a secret path
 GATEWAY_PORT = 8080  # our gateway: bearer token, optional IP allowlist
 
 
 def serve_config(https: bool, public: bool = False) -> str:
-    """One listener on the standard port.
+    """One listener on the standard port, always in front of the gateway.
 
-    Tailnet-only servers go straight to the bridge, since Tailscale ACLs already
-    gate them. Public servers put the gateway behind Funnel on 443 - clients that
-    reach a connector over the internet will not follow a non-standard port.
+    The bridge serves MCP only under a secret path that the gateway adds, so
+    every server goes through the gateway. Tailnet-only servers have no token
+    there, since Tailscale ACLs already gate them. Public servers put the gateway
+    behind Funnel on 443 - clients that reach a connector over the internet will
+    not follow a non-standard port.
     """
     port, scheme = ("443", "HTTPS") if https else ("80", "HTTP")
     host = "${TS_CERT_DOMAIN}:" + port
-    upstream = GATEWAY_PORT if public else BRIDGE_PORT
     return json.dumps({
         "TCP": {port: {scheme: True}},
-        "Web": {host: {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{upstream}"}}}},
+        "Web": {host: {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{GATEWAY_PORT}"}}}},
         "AllowFunnel": {host: public},
     })
 
@@ -203,6 +204,9 @@ def app_args(name: str, env_keys: list[str], has_token: bool, allow_cidrs: str, 
         secret = podman.env_secret_name(name, key)
         if podman.secret_get(secret):
             args += ["--secret", f"{secret},type=env,target={key}"]
+    bridge = podman.secret_name(name, "bridge")
+    if podman.secret_get(bridge):
+        args += ["--secret", f"{bridge},type=env,target=MCP_BRIDGE_PATH"]
     if has_token:
         args += ["-e", "MCP_REQUIRE_TOKEN=1"]
         args += ["--secret", f"{podman.secret_name(name, 'token')},type=env,target=MCP_TOKEN"]
@@ -211,6 +215,18 @@ def app_args(name: str, env_keys: list[str], has_token: bool, allow_cidrs: str, 
     if silent:
         args += ["-e", "MCP_SILENT=1"]
     return tuple(args)
+
+
+def ensure_bridge_path(name: str) -> None:
+    """Give the server's bridge a secret MCP path, kept across rebuilds.
+
+    Tailscale forwards tailnet connections on every port to pod loopback, so
+    the bridge port is reachable from the tailnet; the path keeps it from being
+    usable without going through the gateway.
+    """
+    secret = podman.secret_name(name, "bridge")
+    if not podman.secret_get(secret):
+        podman.secret_set(secret, secrets.token_urlsafe(32))
 
 
 def restart_app(name: str) -> None:
@@ -584,6 +600,7 @@ def add(
             podman.TS_IMAGE,
         )
         env_keys = store_env(name, pairs, previous)
+        ensure_bridge_path(name)
         if token:
             podman.secret_set(podman.secret_name(name, "token"), token)
         podman.run(
@@ -753,6 +770,8 @@ def remove(
         podman.run("rmi", "-f", f"localhost/mcps-{name}:latest", check=False)
     podman.secret_rm(podman.secret_name(name, "token"))
     podman.secret_rm(podman.secret_name(name, "openai-key"))
+    podman.secret_rm(podman.secret_name(name, "bridge"))
+    podman.secret_rm(podman.secret_name(name, "bridge-url"))
     for secret in podman.secret_names(f"mcps-{name}-env-"):
         podman.secret_rm(secret)
     meta_path(name).unlink(missing_ok=True)

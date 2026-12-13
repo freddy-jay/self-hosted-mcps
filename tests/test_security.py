@@ -82,6 +82,31 @@ class SecurityTests(unittest.TestCase):
             args = cli.app_args('safe', [], True, '')
             self.assertIn('MCP_REQUIRE_TOKEN=1', args)
 
+    def test_every_server_is_served_through_the_gateway(self):
+        # The bridge port is reachable from the tailnet, so no route may skip the gateway.
+        for https in (True, False):
+            for public in (True, False):
+                serve = json.loads(cli.serve_config(https, public))
+                (handlers,) = [site['Handlers'] for site in serve['Web'].values()]
+                self.assertEqual(handlers['/']['Proxy'], f'http://127.0.0.1:{cli.GATEWAY_PORT}')
+                self.assertNotIn(str(cli.BRIDGE_PORT), json.dumps(serve))
+
+    def test_bridge_path_is_passed_to_the_app_as_a_secret(self):
+        with patch.object(podman, 'secret_get', side_effect=lambda n: 'p' * 43 if n == 'mcps-safe-bridge' else ''):
+            args = cli.app_args('safe', [], False, '')
+        self.assertIn('mcps-safe-bridge,type=env,target=MCP_BRIDGE_PATH', args)
+        self.assertNotIn('p' * 43, repr(args))
+
+    def test_bridge_path_is_created_once_and_kept_across_rebuilds(self):
+        with patch.object(podman, 'secret_get', return_value=''), patch.object(podman, 'secret_set') as store:
+            cli.ensure_bridge_path('safe')
+        (name, value), _ = store.call_args
+        self.assertEqual(name, 'mcps-safe-bridge')
+        self.assertRegex(value, r'^[A-Za-z0-9_-]{43}$')
+        with patch.object(podman, 'secret_get', return_value='p' * 43), patch.object(podman, 'secret_set') as store:
+            cli.ensure_bridge_path('safe')
+        store.assert_not_called()
+
     def test_rotation_recreates_app_before_reporting_success(self):
         with patch.object(podman, 'pod_exists', return_value=True), \
              patch.object(podman, 'secret_set'), patch.object(cli, 'read_meta', return_value={'public': True}), \
