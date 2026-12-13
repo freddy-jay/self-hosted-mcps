@@ -12,6 +12,7 @@ COPY package.json package-lock.json /opt/mcps-bridge/
 RUN npm ci --prefix /opt/mcps-bridge --omit=dev --ignore-scripts
 
 COPY gateway.js /usr/local/lib/mcps-gateway.js
+COPY oauth.js /usr/local/lib/mcps-oauth.js
 
 # Servers run as this unprivileged user (see mcp.Containerfile.tmpl); installs
 # at build time still run as root. Everything installed goes under /opt or

@@ -13,6 +13,11 @@ const net = require("node:net");
 const { spawn } = require("node:child_process");
 
 const TOKEN = process.env.MCP_TOKEN || "";
+// MCP_AUTH=oauth replaces the bearer check with OAuth sign-in (see oauth.js);
+// in local sign-in mode MCP_TOKEN becomes the password on the sign-in page.
+const OAUTH = process.env.MCP_AUTH === "oauth"
+  ? require(require("node:path").join(__dirname, "mcps-oauth.js")).createOAuth(process.env)
+  : null;
 // Silent mode drops unauthorised connections instead of answering them, so a
 // scanner gets a reset rather than a 401 confirming something is listening.
 const SILENT = process.env.MCP_SILENT === "1";
@@ -27,14 +32,17 @@ const BRIDGE_PREFIX = `/${BRIDGE_PATH}`;
 // ID while its user is away and fails the next call if the session is gone, so
 // an idle one is reaped after a day rather than minutes.
 const SESSION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-if (process.env.MCP_REQUIRE_TOKEN === "1" && !TOKEN) {
+if (OAUTH && SILENT) {
+  throw new Error("silent mode cannot be used with OAuth: clients discover sign-in from the 401");
+}
+if (process.env.MCP_REQUIRE_TOKEN === "1" && !TOKEN && !OAUTH) {
   throw new Error("MCP_TOKEN is required for a public server");
 }
 
 // The hosted process needs its own API keys, not the gateway's credentials.
 const childEnv = { ...process.env };
-for (const key of ["MCP_TOKEN", "MCP_REQUIRE_TOKEN", "MCP_ALLOW_CIDRS", "MCP_SILENT", "MCP_BRIDGE_PATH"]) {
-  delete childEnv[key];
+for (const key of Object.keys(childEnv)) {
+  if (/^MCP_(TOKEN|REQUIRE_TOKEN|ALLOW_CIDRS|SILENT|BRIDGE_PATH|AUTH|OAUTH_.*)$/.test(key)) delete childEnv[key];
 }
 
 const child = spawn(
@@ -154,6 +162,33 @@ function bridgePath(path) {
 
 // --- proxy -----------------------------------------------------------------
 
+function forward(req, res, path) {
+  const headers = { ...req.headers };
+  delete headers.host;
+  delete headers.connection;
+  delete headers.authorization;
+  delete headers.cookie;
+  // Never forward hop-by-hop headers, including headers named by Connection.
+  for (const key of (req.headers.connection || "").split(",")) delete headers[key.trim().toLowerCase()];
+  for (const key of ["proxy-authorization", "proxy-authenticate", "keep-alive", "upgrade", "te", "trailer", "transfer-encoding"]) delete headers[key];
+
+  const upstream = http.request(
+    { host: "127.0.0.1", port: UPSTREAM, method: req.method, path: bridgePath(path), headers },
+    (upstreamRes) => {
+      res.writeHead(upstreamRes.statusCode, upstreamRes.headers);
+      res.flushHeaders(); // SSE: get the headers out before the first event
+      upstreamRes.pipe(res);
+    },
+  );
+  upstream.on("error", () => {
+    if (!res.headersSent) res.writeHead(502, { "Content-Type": "text/plain" });
+    res.end("upstream unavailable");
+  });
+  res.on("close", () => upstream.destroy());
+  req.on("aborted", () => upstream.destroy());
+  req.pipe(upstream);
+}
+
 http
   .createServer((req, res) => {
     const source = clientIp(req);
@@ -163,6 +198,16 @@ http
       if (SILENT) { req.socket.destroy(); return; }
       res.writeHead(403, { "Content-Type": "text/plain" });
       res.end("forbidden\n");
+      return;
+    }
+
+    if (OAUTH) {
+      OAUTH.handle(req, res).then((handled) => {
+        if (!handled && OAUTH.authorize(req, res)) forward(req, res, req.url);
+      }, () => {
+        if (!res.headersSent) res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end("internal error");
+      });
       return;
     }
 
@@ -180,36 +225,12 @@ http
       res.end("unauthorized");
       return;
     }
-
-    const headers = { ...req.headers };
-    delete headers.host;
-    delete headers.connection;
-    delete headers.authorization;
-    delete headers.cookie;
-    // Never forward hop-by-hop headers, including headers named by Connection.
-    for (const key of (req.headers.connection || "").split(",")) delete headers[key.trim().toLowerCase()];
-    for (const key of ["proxy-authorization", "proxy-authenticate", "keep-alive", "upgrade", "te", "trailer", "transfer-encoding"]) delete headers[key];
-
-    const upstream = http.request(
-      { host: "127.0.0.1", port: UPSTREAM, method: req.method, path: bridgePath(path), headers },
-      (upstreamRes) => {
-        res.writeHead(upstreamRes.statusCode, upstreamRes.headers);
-        res.flushHeaders(); // SSE: get the headers out before the first event
-        upstreamRes.pipe(res);
-      },
-    );
-    upstream.on("error", () => {
-      if (!res.headersSent) res.writeHead(502, { "Content-Type": "text/plain" });
-      res.end("upstream unavailable");
-    });
-    res.on("close", () => upstream.destroy());
-    req.on("aborted", () => upstream.destroy());
-    req.pipe(upstream);
+    forward(req, res, path);
   })
   .listen(PORT, "127.0.0.1", () => {
     console.log(
       `[mcps] gateway on ${PORT} -> supergateway ${UPSTREAM}` +
-        `${TOKEN ? " (bearer required)" : ""}` +
+        `${OAUTH ? ` (oauth: ${OAUTH.config.provider})` : TOKEN ? " (bearer required)" : ""}` +
         `${ALLOW.length ? ` (allowlist: ${process.env.MCP_ALLOW_CIDRS})` : ""}` +
         `${SILENT ? " (silent)" : ""}`,
     );
