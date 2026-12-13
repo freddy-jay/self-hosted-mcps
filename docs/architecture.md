@@ -1,5 +1,24 @@
 # Architecture
 
+```mermaid
+flowchart LR
+    local["Tailnet clients"] -- "HTTPS 443" --> ts
+    hosted["Internet clients"] -- "Funnel, HTTPS 443" --> ts
+    openai["OpenAI products"] -. "outbound tunnel" .- tunnel
+    subgraph pod["Podman pod mcps-NAME"]
+        ts["tailscale<br/>serves :443"]
+        gw["gateway :8080<br/>bearer token, IP allowlist"]
+        bridge["supergateway :8081<br/>Streamable HTTP at /mcp"]
+        srv["MCP server process<br/>stdio, one per session"]
+        tunnel["tunnel (optional)"]
+        comp["companion (optional)"]
+        ts -- "tailnet-only server" --> bridge
+        ts -- "public server" --> gw --> bridge --> srv
+        tunnel --> bridge
+        srv -. "127.0.0.1" .-> comp
+    end
+```
+
 One pod per server. Its containers share a network namespace, so they reach
 each other on `127.0.0.1`, and no host port is ever published.
 

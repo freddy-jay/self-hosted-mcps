@@ -47,28 +47,45 @@ open a port or set up a reverse proxy.
 
 ## How it works
 
+**`mcps add` turns a package into a running server in one step:**
+
 ```mermaid
 flowchart LR
-    subgraph clients[Clients]
-        local["Claude Code, Codex,<br/>Claude Desktop<br/>(on your tailnet)"]
-        hosted["claude.ai, ChatGPT,<br/>OpenAI API<br/>(public internet)"]
-    end
-    subgraph pod["One Podman pod per server"]
-        ts["tailscale<br/>HTTPS :443"]
-        gw["gateway :8080<br/>bearer token, IP allowlist"]
-        bridge["supergateway :8081<br/>stdio to Streamable HTTP"]
-        srv["your MCP server<br/>(stdio)"]
-        ts -- "tailnet-only" --> bridge
-        ts -- "public" --> gw --> bridge --> srv
-    end
-    local -- tailnet --> ts
-    hosted -- Funnel --> ts
+    A["GitHub repo,<br/>npm or PyPI package"] --> B["Fetch it and<br/>detect Node or Python"]
+    B --> C["Build a<br/>container image"]
+    C --> D["Start a pod and<br/>join your tailnet"]
+    D --> E["Test it with a<br/>real MCP handshake"]
+    E --> F["Print the URL and<br/>client setup"]
 ```
 
-Each server gets its own pod. A Tailscale sidecar joins your tailnet as
-`mcp-<name>` and serves HTTPS. For a tailnet-only server it forwards straight to
-the bridge. For a public server, every request first goes through a small
-gateway that checks the bearer token. See [docs/architecture.md](docs/architecture.md).
+**Then every request from an AI client takes this path:**
+
+```mermaid
+flowchart LR
+    you["Your devices<br/>Claude Code, Codex,<br/>Claude Desktop"]
+    web["Hosted clients<br/>claude.ai, ChatGPT,<br/>OpenAI API"]
+    subgraph pod["Your server's pod"]
+        ts["Tailscale<br/>HTTPS URL"]
+        gate["Token check"]
+        bridge["Bridge<br/>HTTP to stdio"]
+        mcp["The MCP server"]
+    end
+    you -- "over your tailnet" --> ts
+    web -. "only with --public,<br/>through Funnel" .-> ts
+    ts -- "private server" --> bridge
+    ts -- "public server" --> gate --> bridge --> mcp
+```
+
+1. **Tailscale** gives each server its own name on your private network,
+   `mcp-<name>`, with an HTTPS certificate. Only devices on your tailnet can reach it.
+2. With **`--public`**, Tailscale Funnel also publishes that URL on the
+   internet, and every request must carry a **bearer token**. Requests
+   without it are rejected before they reach the server.
+3. The **bridge** turns HTTP requests into the stdio messages that most MCP
+   servers expect, so the server runs unchanged.
+
+[docs/architecture.md](docs/architecture.md) has the detailed version, with
+ports and sidecars.
 
 ## Requirements
 
