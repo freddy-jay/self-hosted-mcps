@@ -1,4 +1,5 @@
 """Thin wrapper around the podman CLI. Podman labels are the source of truth."""
+
 from __future__ import annotations
 
 import json
@@ -7,14 +8,18 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from . import validation
+from typing import Any
+
+from mcps import validation
 
 RUNTIME = Path(__file__).parent / "runtime"
 # An image that already carries this tag is reused as it is. Bump the tag with
 # every change to what base.Containerfile copies in, or rebuilt servers keep the
 # old gateway and bridge without a word (tests/test_runtime_image.py enforces it).
-BASE_IMAGE = os.environ.get("MCPS_BASE_IMAGE", "localhost/mcps-base:5")
-TS_IMAGE = os.environ.get("MCPS_TS_IMAGE", "docker.io/tailscale/tailscale:latest")
+BASE_IMAGE = os.environ.get("MCPS_BASE_IMAGE", "localhost/mcps-base:6")
+# Pinned so a rebuild never picks up a Tailscale release nobody has tried here.
+# Raise it deliberately; MCPS_TS_IMAGE overrides it.
+TS_IMAGE = os.environ.get("MCPS_TS_IMAGE", "docker.io/tailscale/tailscale:v1.106.5")
 POD_PREFIX = "mcps-"
 
 
@@ -22,7 +27,9 @@ class PodmanError(RuntimeError):
     pass
 
 
-def run(*args: str, check: bool = True, capture: bool = True, stdin: str | None = None) -> str:
+def run(
+    *args: str, check: bool = True, capture: bool = True, stdin: str | None = None
+) -> str:
     proc = subprocess.run(
         ["podman", *args],
         input=stdin,
@@ -35,26 +42,63 @@ def run(*args: str, check: bool = True, capture: bool = True, stdin: str | None 
     return (proc.stdout or "").strip()
 
 
+def exec_in(container: str, *command: str) -> subprocess.CompletedProcess[str]:
+    """Run a command inside a container; the caller reads its result."""
+    return subprocess.run(
+        ["podman", "exec", container, *command], capture_output=True, text=True
+    )
+
+
+def container_exists(name: str) -> bool:
+    return (
+        subprocess.run(
+            ["podman", "container", "exists", name], capture_output=True
+        ).returncode
+        == 0
+    )
+
+
 def stream(*args: str) -> int:
     return subprocess.run(["podman", *args]).returncode
 
 
 def preflight() -> None:
     if not shutil.which("podman"):
-        raise PodmanError("podman is not on PATH. Install Podman Desktop, then run: podman machine start")
-    proc = subprocess.run(["podman", "info", "--format", "{{.Host.OS}}"], capture_output=True, text=True)
+        raise PodmanError(
+            "podman is not on PATH. Install Podman Desktop, then run: podman machine start"
+        )
+    proc = subprocess.run(
+        ["podman", "info", "--format", "{{.Host.OS}}"], capture_output=True, text=True
+    )
     if proc.returncode != 0:
-        raise PodmanError("podman is not reachable. Start it with: podman machine start")
+        raise PodmanError(
+            "podman is not reachable. Start it with: podman machine start"
+        )
 
 
 def image_exists(ref: str) -> bool:
-    return subprocess.run(["podman", "image", "exists", ref], capture_output=True).returncode == 0
+    return (
+        subprocess.run(
+            ["podman", "image", "exists", ref], capture_output=True
+        ).returncode
+        == 0
+    )
 
 
 def ensure_base_image(rebuild: bool = False) -> None:
     if image_exists(BASE_IMAGE) and not rebuild:
         return
-    if stream("build", "-t", BASE_IMAGE, "-f", str(RUNTIME / "base.Containerfile"), str(RUNTIME)) != 0:
+    if (
+        stream(
+            "build",
+            "-t",
+            BASE_IMAGE,
+            "-f",
+            str(RUNTIME / "base.Containerfile"),
+            str(RUNTIME),
+        )
+        != 0
+    ):
         raise PodmanError("shared runtime image build failed")
 
 
@@ -64,10 +108,15 @@ def pod_name(name: str) -> str:
 
 
 def pod_exists(name: str) -> bool:
-    return subprocess.run(["podman", "pod", "exists", pod_name(name)], capture_output=True).returncode == 0
+    return (
+        subprocess.run(
+            ["podman", "pod", "exists", pod_name(name)], capture_output=True
+        ).returncode
+        == 0
+    )
 
 
-def list_pods() -> list[dict]:
+def list_pods() -> list[dict[str, Any]]:
     out = run("pod", "ps", "--format", "json")
     pods = json.loads(out) if out else []
     return [p for p in pods if (p.get("Labels") or {}).get("mcps.name")]
@@ -86,22 +135,33 @@ def destroy(name: str, *, keep_identity: bool = False) -> None:
         try:
             subprocess.run(
                 ["podman", "exec", f"{pod_name(name)}-ts", "tailscale", "logout"],
-                capture_output=True, timeout=30,
+                capture_output=True,
+                timeout=30,
             )
         except subprocess.TimeoutExpired:
             # Best effort logout: an offline control plane must not prevent cleanup.
             pass
     subprocess.run(["podman", "pod", "rm", "-f", pod_name(name)], capture_output=True)
     if not keep_identity:
-        subprocess.run(["podman", "volume", "rm", "-f", f"mcps-ts-{name}"], capture_output=True)
+        subprocess.run(
+            ["podman", "volume", "rm", "-f", f"mcps-ts-{name}"], capture_output=True
+        )
 
 
 def write_serve_config(volume: str, serve_json: str) -> None:
     """Seed the tailscale state volume with a serve config, no host bind mounts."""
     run("volume", "create", volume, check=False)
     run(
-        "run", "--rm", "-i", "-v", f"{volume}:/state",
-        "--entrypoint", "sh", TS_IMAGE, "-c", "cat > /state/serve.json",
+        "run",
+        "--rm",
+        "-i",
+        "-v",
+        f"{volume}:/state",
+        "--entrypoint",
+        "sh",
+        TS_IMAGE,
+        "-c",
+        "cat > /state/serve.json",
         stdin=serve_json,
     )
 
@@ -119,7 +179,15 @@ def secret_set(name: str, value: str) -> None:
 
 def secret_get(name: str) -> str:
     proc = subprocess.run(
-        ["podman", "secret", "inspect", name, "--showsecret", "--format", "{{.SecretData}}"],
+        [
+            "podman",
+            "secret",
+            "inspect",
+            name,
+            "--showsecret",
+            "--format",
+            "{{.SecretData}}",
+        ],
         capture_output=True,
         text=True,
     )
@@ -157,4 +225,6 @@ def env_secret_name(server: str, key: str) -> str:
 def secret_names(prefix: str) -> list[str]:
     # `podman secret ls` has no json formatter; it reads --format as a Go template.
     out = run("secret", "ls", "--format", "{{.Name}}", check=False)
-    return [line.strip() for line in out.splitlines() if line.strip().startswith(prefix)]
+    return [
+        line.strip() for line in out.splitlines() if line.strip().startswith(prefix)
+    ]

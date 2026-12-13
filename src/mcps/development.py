@@ -16,6 +16,11 @@ def is_checkout(source_file: Path) -> bool:
     )
 
 
+# Commands that only read state. They are safe from a checkout, so a contributor
+# can try `mcps ls` or `mcps doctor` without the live-changes opt-in.
+READ_ONLY_COMMANDS = frozenset({"client", "doctor", "logs", "ls"})
+
+
 def check_development_access(
     argv: Sequence[str], *, source_file: Path, allow_live_changes: bool
 ) -> None:
@@ -23,12 +28,18 @@ def check_development_access(
     help_only = list(argv[-1:]) == ["--help"] and all(
         not arg.startswith("-") for arg in argv[:-1]
     )
-    if is_checkout(source_file) and argv and not help_only and not allow_live_changes:
+    read_only = bool(argv) and argv[0] in READ_ONLY_COMMANDS
+    if (
+        is_checkout(source_file)
+        and argv
+        and not (help_only or read_only)
+        and not allow_live_changes
+    ):
         raise SystemExit(
             "Refusing to run mcps from a development checkout against live infrastructure. "
             "Use the installed mcps for normal operations. For integration testing, select "
             "a disposable Podman machine/connection and separate MCPS_HOME first, then set "
-            "MCPS_ALLOW_LIVE_CHANGES=1 for that test process only."
+            "MCPS_ALLOW_LIVE_CHANGES=1 for that test process only. See CONTRIBUTING.md."
         )
 
 
