@@ -13,10 +13,20 @@ RUN npm ci --prefix /opt/mcps-bridge --omit=dev --ignore-scripts
 
 COPY gateway.js /usr/local/lib/mcps-gateway.js
 
+# Servers run as this unprivileged user (see mcp.Containerfile.tmpl); installs
+# at build time still run as root. Everything installed goes under /opt or
+# /usr/local, readable by the user, not in root's home, which it cannot read.
+ARG MCP_UID=10001
+RUN groupadd --gid ${MCP_UID} mcp \
+    && useradd --uid ${MCP_UID} --gid mcp --home-dir /home/mcp --create-home --shell /usr/sbin/nologin mcp \
+    && install -d -o mcp -g mcp /app
+
 ENV UV_LINK_MODE=copy \
     UV_PYTHON_INSTALL_DIR=/opt/uv-python \
+    UV_TOOL_DIR=/opt/uv-tools \
+    UV_TOOL_BIN_DIR=/opt/uv-tools/bin \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     MCP_PORT=8080 \
-    PATH=/opt/mcps-bridge/node_modules/.bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/opt/mcps-bridge/node_modules/.bin:/opt/uv-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 WORKDIR /app

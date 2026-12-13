@@ -8,7 +8,7 @@ be overridden:
 | `MCPS_HOME` | `~/.mcps`: settings, server metadata and cloned sources; no secrets |
 | `TS_AUTHKEY` | read by `mcps init`, so the key can be set non-interactively |
 | `MCPS_TAILSCALE` | path to the host `tailscale` binary |
-| `MCPS_BASE_IMAGE` | `localhost/mcps-base:6` |
+| `MCPS_BASE_IMAGE` | `localhost/mcps-base:8` |
 | `MCPS_TS_IMAGE` | `docker.io/tailscale/tailscale:v1.106.5` |
 
 `mcps init` options:
