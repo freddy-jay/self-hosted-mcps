@@ -80,6 +80,33 @@ class ReviewFixTests(unittest.TestCase):
             )
             self.assertEqual(access.resolve([], path), "192.0.2.0/24,2001:db8::/64")
 
+    def test_allowlist_presets_expand_to_the_published_ranges(self) -> None:
+        from mcps import access
+
+        anthropic = ",".join(access.PRESETS["anthropic"])
+        self.assertEqual(access.resolve(["anthropic"], None), anthropic)
+        self.assertEqual(access.resolve(["Anthropic"], None), anthropic)
+        self.assertEqual(
+            access.resolve(["anthropic", "160.79.104.0/21", "100.64.0.0/10"], None),
+            f"{anthropic},100.64.0.0/10",
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "allowlist.txt"
+            path.write_text("anthropic # claude.ai connectors\n100.64.0.0/10\n")
+            self.assertEqual(access.entries([], path), ["anthropic", "100.64.0.0/10"])
+            self.assertEqual(access.resolve([], path), f"{anthropic},100.64.0.0/10")
+        with self.assertRaises(ValueError):
+            access.resolve(["any", "anthropic"], None)
+        with self.assertRaisesRegex(ValueError, "preset: anthropic"):
+            access.resolve(["openai"], None)
+
+    def test_the_docs_list_the_ranges_the_anthropic_preset_uses(self) -> None:
+        from mcps import access
+
+        docs = (Path(__file__).parents[1] / "docs" / "public-access.md").read_text()
+        for cidr in access.PRESETS["anthropic"]:
+            self.assertIn(f"`{cidr}`", docs)
+
     def test_allowlist_invalid_file_fails_closed_and_any_is_explicit(self) -> None:
         from mcps import access
 
