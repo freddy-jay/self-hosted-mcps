@@ -71,9 +71,14 @@ bw get password mcp-time | mcps add pypi:mcp-server-time --name time --public --
 - Rebuilds keep it, so a client you already configured keeps working.
 - Custom tokens must be 32 to 256 URL-safe letters, digits, underscores or
   hyphens.
-- Prefer the `Authorization: Bearer` header. For clients that can't send
-  headers, `<public-url>/<token>` also works; treat that URL as a password, since
-  URLs end up in history, logs and screenshots.
+- Send it in the `Authorization: Bearer` header. New public servers accept
+  only that (`--header-only`), because URLs end up in history, logs and
+  screenshots.
+- Servers made public before this setting existed keep accepting
+  `<public-url>/<token>` as well, so their clients keep working. Move those
+  clients to the header, then turn the URL form off with
+  `mcps add <source> --force --header-only`. `--url-token` turns it back on
+  for a client that can't send headers; treat that URL as a password.
 
 ## Secrets
 

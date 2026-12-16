@@ -24,8 +24,10 @@ rotate upstream API keys at their provider.
 - Public servers use a shared bearer credential, not OAuth or per-user scopes.
   Anyone holding the token can invoke the server's tools. Keep client approvals
   enabled, especially for write tools; server output can contain prompt injection.
-- Prefer Authorization headers. Token-in-path compatibility is supported, but
-  URLs can leak into client history, proxy logs and screenshots. The gateway does
+- New public servers accept the token only in the Authorization header. The
+  token-in-path form (`--url-token`, and servers made public before
+  `--header-only` existed) puts it in URLs, which can leak into client
+  history, proxy logs and screenshots. The gateway does
   not log request URLs or pass its authorization header to the MCP process.
   The child environment omits the gateway token, but this is environment scoping,
   not isolation from malicious server code: processes sharing a user may inspect

@@ -1,6 +1,8 @@
 // Runs supergateway on 8081 and fronts it on 8080 with two gates:
 //   MCP_ALLOW_CIDRS - source IP allowlist, for servers published over Funnel
 //   MCP_TOKEN       - bearer token, as a header or as a path segment
+//                     (MCP_TOKEN_HEADER_ONLY=1 refuses the path form, which
+//                     puts the token in URLs that get logged and copied)
 // Both are what make `mcps add --public` safe: a Funnel URL is public and guessable.
 //
 // Tailscale's userspace mode forwards a tailnet connection on any port to the
@@ -13,6 +15,7 @@ const net = require("node:net");
 const { spawn } = require("node:child_process");
 
 const TOKEN = process.env.MCP_TOKEN || "";
+const HEADER_ONLY = process.env.MCP_TOKEN_HEADER_ONLY === "1";
 // Silent mode drops unauthorised connections instead of answering them, so a
 // scanner gets a reset rather than a 401 confirming something is listening.
 const SILENT = process.env.MCP_SILENT === "1";
@@ -33,7 +36,7 @@ if (process.env.MCP_REQUIRE_TOKEN === "1" && !TOKEN) {
 
 // The hosted process needs its own API keys, not the gateway's credentials.
 const childEnv = { ...process.env };
-for (const key of ["MCP_TOKEN", "MCP_REQUIRE_TOKEN", "MCP_ALLOW_CIDRS", "MCP_SILENT", "MCP_BRIDGE_PATH"]) {
+for (const key of ["MCP_TOKEN", "MCP_TOKEN_HEADER_ONLY", "MCP_REQUIRE_TOKEN", "MCP_ALLOW_CIDRS", "MCP_SILENT", "MCP_BRIDGE_PATH"]) {
   delete childEnv[key];
 }
 
@@ -136,7 +139,7 @@ function constantEquals(a, b) {
 // Returns the upstream path, or null when the request is not authorised.
 function authorise(req) {
   if (!TOKEN) return req.url;
-  const match = /^\/mcp\/([^/?]+)(.*)$/.exec(req.url);
+  const match = HEADER_ONLY ? null : /^\/mcp\/([^/?]+)(.*)$/.exec(req.url);
   if (match && constantEquals(match[1], TOKEN)) return `/mcp${match[2]}`;
   // The auth scheme name is case-insensitive (RFC 9110), the token is not.
   const header = req.headers.authorization || "";
@@ -209,7 +212,7 @@ http
   .listen(PORT, "127.0.0.1", () => {
     console.log(
       `[mcps] gateway on ${PORT} -> supergateway ${UPSTREAM}` +
-        `${TOKEN ? " (bearer required)" : ""}` +
+        `${TOKEN ? ` (bearer required${HEADER_ONLY ? ", header only" : ""})` : ""}` +
         `${ALLOW.length ? ` (allowlist: ${process.env.MCP_ALLOW_CIDRS})` : ""}` +
         `${SILENT ? " (silent)" : ""}`,
     );

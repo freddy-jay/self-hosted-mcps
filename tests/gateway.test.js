@@ -12,7 +12,7 @@ function gateway(env = {}) {
   const http = {
     createServer(handler) {
       state.handler = handler;
-      return { listen(port, host) { state.host = host; } };
+      return { listen(port, host, ready) { state.host = host; if (ready) ready(); } };
     },
     request(options) {
       state.forwarded.push(options);
@@ -139,4 +139,14 @@ test('an unsafe bridge path is refused at startup', () => {
   for (const bad of ['short', 'x'.repeat(40) + '/../', 'x'.repeat(40) + '?q']) {
     assert.throws(() => gateway({ MCP_BRIDGE_PATH: bad }), undefined, bad);
   }
+});
+test('header-only mode refuses the token in the URL but accepts the header', () => {
+  const g = gateway({ MCP_TOKEN_HEADER_ONLY: '1' });
+  assert.equal(g.request('/mcp/test-token'), 401);
+  assert.equal(g.request('/mcp/test-token/'), 401);
+  g.request('/mcp', { authorization: 'Bearer test-token' });
+  assert.equal(g.forwarded.length, 1);
+  assert.equal(g.forwarded[0].path, `/${BRIDGE}/mcp`);
+  assert.equal(g.child.opts.env.MCP_TOKEN_HEADER_ONLY, undefined);
+  assert.match(g.logs.join('\n'), /bearer required, header only/);
 });

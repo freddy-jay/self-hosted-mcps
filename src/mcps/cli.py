@@ -197,6 +197,7 @@ def report_broken(
 # The gateway owns these; letting a user secret target one would collide with it.
 RESERVED_ENV = {
     "MCP_TOKEN",
+    "MCP_TOKEN_HEADER_ONLY",
     "MCP_ALLOW_CIDRS",
     "MCP_CMD",
     "MCP_PORT",
@@ -250,6 +251,7 @@ def app_args(
     has_token: bool,
     allow_cidrs: str,
     silent: bool = False,
+    header_only: bool = False,
 ) -> tuple[str, ...]:
     """Everything the app container needs beyond its image."""
     args: list[str] = ["--cap-drop=ALL", "--security-opt=no-new-privileges"]
@@ -268,6 +270,8 @@ def app_args(
             "--secret",
             f"{podman.secret_name(name, 'token')},type=env,target=MCP_TOKEN",
         ]
+        if header_only:
+            args += ["-e", "MCP_TOKEN_HEADER_ONLY=1"]
     if allow_cidrs:
         args += ["-e", f"MCP_ALLOW_CIDRS={allow_cidrs}"]
     if silent:
@@ -297,6 +301,7 @@ def restart_app(name: str) -> None:
         bool(meta.get("public")),
         meta.get("allow_cidrs", ""),
         bool(meta.get("silent")),
+        bool(meta.get("header_only")),
     )
     podman.run("rm", "-f", "-t", "3", f"{pod}-app", check=False)
     podman.run(
@@ -706,6 +711,13 @@ def add(
         rich_help_panel="Advanced",
         help="Drop unauthorised requests instead of answering 401. Rebuilds preserve this setting when omitted.",
     ),
+    header_only: bool | None = typer.Option(
+        None,
+        "--header-only/--url-token",
+        rich_help_panel="Advanced",
+        help="Accept the bearer token only in the Authorization header, or also in the URL. "
+        "New public servers are header-only; rebuilds preserve the setting when omitted.",
+    ),
     new_token: bool = typer.Option(
         False,
         "--new-token",
@@ -822,6 +834,12 @@ def add(
         silent = (
             saved if previous.get("public") else saved or bool(cfg.get("silent", False))
         )
+    if header_only is None:
+        # A server that was public keeps what its clients use; one that was
+        # not had no token, so nothing depends on the URL form yet.
+        header_only = (
+            bool(previous.get("header_only")) if previous.get("public") else True
+        )
     if public and not cfg["https"]:
         fail(
             "--public needs HTTPS: Funnel is TLS-only on port 443. Run: mcps init --https"
@@ -910,7 +928,7 @@ def add(
             f"{pod}-app",
             "--restart",
             "always",
-            *app_args(name, env_keys, bool(token), allow_cidrs, silent),
+            *app_args(name, env_keys, bool(token), allow_cidrs, silent, header_only),
             image,
         )
         if sidecar:
@@ -953,6 +971,7 @@ def add(
             "authkey_fingerprint": authkey_fingerprint,
             "env_keys": env_keys,
             "silent": silent,
+            "header_only": header_only,
             **{k: previous[k] for k in ("tunnel_id", "tunnel_image") if k in previous},
             **(sidecar.to_meta() if sidecar else {}),
         },
@@ -987,7 +1006,9 @@ def add(
             f"MCP server is running, but its companion container is not staying up. See: mcps logs {name} --companion"
         )
     console.print(f"\n[green]+[/green] [bold]{name}[/bold] is live ({server_name})")
-    show_endpoint(name, url, exposed, token, public, ts_container, allow_cidrs)
+    show_endpoint(
+        name, url, exposed, token, public, ts_container, allow_cidrs, header_only
+    )
     url_change_notice(previous.get("url", ""), url)
     name_warning(name, dns_name)
     if sidecar:
@@ -1004,6 +1025,7 @@ def show_endpoint(
     public: bool,
     ts_container: str,
     allow_cidrs: str = "",
+    header_only: bool = False,
 ) -> None:
     if not public:
         console.print(f"\n  on your tailnet:  [bold]{url}[/bold]")
@@ -1042,10 +1064,17 @@ def show_endpoint(
     console.print(f"  Retrieve your credential explicitly: mcps token {name}")
     console.print(f"  OpenAI Codex config: mcps client {name}")
     console.print(f"  OpenAI Responses API example: mcps client {name} --client openai")
-    console.print(
-        "\n  For claude.ai: add a custom connector on the public URL. Paste the bearer token into\n"
-        "  the header field if your account has one, otherwise use the token-in-URL form."
-    )
+    if header_only:
+        console.print(
+            "\n  For claude.ai: add a custom connector on the public URL, with the request header\n"
+            "  Authorization set to: Bearer <token>. This server refuses the token in the URL."
+        )
+    else:
+        console.print(
+            "\n  For claude.ai: add a custom connector on the public URL, with the request header\n"
+            "  Authorization set to: Bearer <token>. The token-in-URL form also works on this\n"
+            "  server; turn it off with: mcps add <source> --force --header-only"
+        )
 
 
 @app.command("ls")
@@ -1197,6 +1226,7 @@ def restart(
         bool(meta.get("public")),
         f"{pod}-ts",
         meta.get("allow_cidrs", ""),
+        bool(meta.get("header_only")),
     )
     url_change_notice(previous_url, url)
     name_warning(name, dns_name)
