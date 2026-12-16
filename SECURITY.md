@@ -25,7 +25,11 @@ rotate upstream API keys at their provider.
   token can invoke the server's tools. With `--oauth`, the gateway is an OAuth
   server instead and the bearer token is deleted. Users sign in through tsidp,
   which identifies the browser's tailnet device, and only the logins given to
-  `mcps tsidp --allow` get tokens. There are no per-tool scopes. Keep client
+  `mcps tsidp --allow` get tokens. tsidp signs in without asking, so the
+  gateway's consent page is the user's only confirmation. Every host on a
+  tailnet shares one site under `ts.net`, so the consent cookie is a `__Host-`
+  cookie, which no other host can set, and the consent form is accepted only
+  from the server's own origin. There are no per-tool scopes. Keep client
   approvals enabled, especially for write tools; server output can contain
   prompt injection.
 - OAuth trusts tsidp's `email` claim without `email_verified`, which tsidp does

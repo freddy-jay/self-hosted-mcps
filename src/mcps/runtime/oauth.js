@@ -28,6 +28,10 @@ const MAX_CLIENTS = 500;
 const MAX_PENDING = 500;
 const MAX_BODY = 64 * 1024;
 const SCOPE = "mcp";
+// ts.net is a public suffix, so every host on the tailnet shares one site and
+// any of them can set a Domain=<tailnet>.ts.net cookie. Browsers refuse that
+// for a __Host- cookie, which keeps the sign-in cookie this server's own.
+const COOKIE = "__Host-mcps_oauth";
 const BAD_SCHEMES = new Set(["javascript", "data", "file", "vbscript", "about", "blob"]);
 
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("base64url");
@@ -195,7 +199,8 @@ const PAGE_HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
   "X-Frame-Options": "DENY",
-  "Referrer-Policy": "no-referrer",
+  // Not no-referrer: under it, browsers send `Origin: null` on the consent POST.
+  "Referrer-Policy": "same-origin",
 };
 
 function page(res, status, title, inner, headers = {}) {
@@ -211,6 +216,14 @@ function cookie(req, name) {
     if (key === name) return rest.join("=");
   }
   return "";
+}
+
+// The consent form may only be submitted from this server's own page. Every
+// host on the tailnet is same-site, so SameSite cookies alone do not ensure it.
+function fromThisServer(req, origin) {
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined) return site === "same-origin";
+  return req.headers.origin === origin;
 }
 
 // Exact match, except that a loopback redirect matches on any port (RFC 8252 7.3).
@@ -422,7 +435,7 @@ function createOAuth(env, deps = {}) {
       (message ? `<p><strong>${escapeHtml(message)}</strong></p>` : "") +
       `<form method="post" action="/authorize"><input type="hidden" name="request" value="${escapeHtml(id)}">` +
       `<button type="submit">Continue to sign in with Tailscale</button></form>`,
-      { "Set-Cookie": `mcps_oauth=${csrf}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600` });
+      { "Set-Cookie": `${COOKIE}=${csrf}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600` });
   }
 
   async function authorizeSubmit(req, res, origin) {
@@ -433,7 +446,7 @@ function createOAuth(env, deps = {}) {
       page(res, 400, "Sign-in expired", "<p>Start again from the application.</p>");
       return;
     }
-    if (!constantEquals(cookie(req, "mcps_oauth"), request.csrf)) {
+    if (!constantEquals(cookie(req, COOKIE), request.csrf) || !fromThisServer(req, origin)) {
       page(res, 403, "Sign-in blocked", "<p>This sign-in did not start in this browser. Start again from the application.</p>");
       return;
     }
@@ -495,7 +508,7 @@ function createOAuth(env, deps = {}) {
       page(res, 400, "Sign-in expired", "<p>Start again from the application.</p>");
       return;
     }
-    if (!constantEquals(cookie(req, "mcps_oauth"), request.csrf)) {
+    if (!constantEquals(cookie(req, COOKIE), request.csrf)) {
       page(res, 403, "Sign-in blocked", "<p>This sign-in did not start in this browser. Start again from the application.</p>");
       return;
     }
@@ -534,7 +547,7 @@ function createOAuth(env, deps = {}) {
     if (request.state) target.searchParams.set("state", request.state);
     target.searchParams.set("iss", request.origin);
     console.log("[mcps] oauth: authorization granted");
-    send(res, 302, "", { Location: target.toString(), "Set-Cookie": "mcps_oauth=; Path=/; Max-Age=0" });
+    send(res, 302, "", { Location: target.toString(), "Set-Cookie": `${COOKIE}=; Path=/; Secure; Max-Age=0` });
   }
 
   function issue(grant, family) {

@@ -35,7 +35,11 @@ const pkce = () => {
   const verifier = crypto.randomBytes(32).toString('base64url');
   return { verifier, challenge: crypto.createHash('sha256').update(verifier).digest('base64url') };
 };
-const cookieOf = (res) => /mcps_oauth=([^;]+)/.exec(res.headers['Set-Cookie'])[1];
+const COOKIE = '__Host-mcps_oauth';
+const cookieOf = (res) => new RegExp(`^${COOKIE}=([^;]+)`).exec(res.headers['Set-Cookie'])[1];
+// What a browser sends when the user submits the consent form on this server.
+const submitted = (csrf, extra = {}) => ({ 'content-type': 'application/x-www-form-urlencoded',
+  cookie: `${COOKIE}=${csrf}`, 'sec-fetch-site': 'same-origin', ...extra });
 const hidden = (res) => /name="request" value="([^"]+)"/.exec(res.body)[1];
 
 // A fake tsidp: discovery, then a token endpoint that returns an ID token
@@ -88,7 +92,7 @@ async function upstreamSignIn(oauth, clientId, challenge) {
   const csrf = cookieOf(consent);
   const go = await call(oauth, 'POST', '/authorize', {
     ...form({ request: hidden(consent) }),
-    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mcps_oauth=${csrf}` },
+    headers: submitted(csrf),
   });
   assert.equal(go.status, 302, go.body);
   const upstream = new URL(go.headers.Location);
@@ -97,7 +101,7 @@ async function upstreamSignIn(oauth, clientId, challenge) {
   assert.equal(upstream.searchParams.get('code_challenge_method'), 'S256');
   oauth.provider.state.nonce = upstream.searchParams.get('nonce');
   return call(oauth, 'GET', `/oauth/callback?code=up-code&state=${upstream.searchParams.get('state')}`,
-    { headers: { cookie: `mcps_oauth=${csrf}` } });
+    { headers: { cookie: `${COOKIE}=${csrf}` } });
 }
 
 // Runs the whole sign-in through to a token response.
@@ -312,4 +316,52 @@ test('removing someone from the allowlist ends their tokens', async () => {
   const kept = tsidp({ provider, env: { MCP_OAUTH_STATE: statePath } });
   assert.equal((await call(kept, 'POST', '/token', form({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId }))).status, 400,
     'the refresh token was already withdrawn');
+});
+
+// --- the consent step cannot be driven from another host on the tailnet ---------
+
+async function consentFor(oauth) {
+  const consent = await startAuthorize(oauth, await register(oauth), pkce().challenge);
+  return { id: hidden(consent), csrf: cookieOf(consent), consent };
+}
+
+test('the sign-in cookie is host-only and cannot be set by a sibling host', async () => {
+  const { consent } = await consentFor(tsidp());
+  const header = consent.headers['Set-Cookie'];
+  assert.match(header, /^__Host-mcps_oauth=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax/);
+  assert.doesNotMatch(header, /Domain=/i);
+});
+
+test('a cookie under any other name does not count', async () => {
+  const oauth = tsidp();
+  const { id, csrf } = await consentFor(oauth);
+  // A sibling host can toss `mcps_oauth=...; Domain=<tailnet>.ts.net`, not a __Host- cookie.
+  const res = await call(oauth, 'POST', '/authorize', { ...form({ request: id }),
+    headers: submitted(csrf, { cookie: `mcps_oauth=${csrf}` }) });
+  assert.equal(res.status, 403);
+});
+
+test('the consent form is accepted only from this server', async () => {
+  for (const [extra, status] of [
+    [{}, 302],
+    [{ 'sec-fetch-site': 'same-site', origin: 'https://evil.tail1234.ts.net' }, 403],
+    [{ 'sec-fetch-site': 'cross-site' }, 403],
+    [{ 'sec-fetch-site': undefined, origin: ORIGIN }, 302],
+    [{ 'sec-fetch-site': undefined, origin: 'https://evil.tail1234.ts.net' }, 403],
+    [{ 'sec-fetch-site': undefined, origin: 'null' }, 403],
+    [{ 'sec-fetch-site': undefined }, 403],
+  ]) {
+    const oauth = tsidp();
+    const { id, csrf } = await consentFor(oauth);
+    const headers = submitted(csrf, extra);
+    for (const key of Object.keys(headers)) if (headers[key] === undefined) delete headers[key];
+    const res = await call(oauth, 'POST', '/authorize', { ...form({ request: id }), headers });
+    assert.equal(res.status, status, JSON.stringify(extra));
+  }
+});
+
+test('pages send their origin on a same-origin POST but no referrer elsewhere', async () => {
+  const { consent } = await consentFor(tsidp());
+  // no-referrer would make browsers send `Origin: null` on the consent POST.
+  assert.equal(consent.headers['Referrer-Policy'], 'same-origin');
 });
