@@ -28,6 +28,27 @@ def py_install(target: str, requires_python: str = "") -> str:
     return f"uv venv{version} {VENV} && VIRTUAL_ENV={VENV} uv pip install {target}"
 
 
+def py_sync() -> str:
+    """Install exactly what uv.lock pins, on the Python that .python-version names.
+
+    `--locked` fails the build when the lock no longer matches pyproject.toml,
+    rather than quietly resolving newer versions the author never tested.
+    """
+    return f"UV_PROJECT_ENVIRONMENT={VENV} uv sync --locked --no-dev --no-editable"
+
+
+def python_version(root: Path) -> str:
+    """The first version in .python-version, as uv itself reads the file."""
+    path = root / ".python-version"
+    if not path.is_file():
+        return ""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line
+    return ""
+
+
 class DetectError(RuntimeError):
     pass
 
@@ -171,7 +192,13 @@ def _node(root: Path) -> tuple[str, str]:
 def _python(root: Path) -> tuple[str, str]:
     data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     project = data.get("project") or {}
-    install = py_install(".", project.get("requires-python", ""))
+    if (root / "uv.lock").is_file():
+        install = py_sync()
+    else:
+        # Without a lock, still take the version the author pins: the newest
+        # Python that satisfies requires-python may lack prebuilt packages.
+        pinned = python_version(root)
+        install = py_install(".", pinned or project.get("requires-python", ""))
     scripts = project.get("scripts") or {}
     if scripts:
         return install, shlex.quote(f"{VENV}/bin/{next(iter(scripts))}")

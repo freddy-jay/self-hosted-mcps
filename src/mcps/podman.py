@@ -173,28 +173,94 @@ def secret_name(server: str, kind: str) -> str:
 
 def secret_set(name: str, value: str) -> None:
     """Create or replace a secret. Podman refuses to overwrite, so remove first."""
+    _read_back.pop(name, None)
     subprocess.run(["podman", "secret", "rm", name], capture_output=True)
     run("secret", "create", name, "-", stdin=value)
 
 
+# `podman secret inspect --showsecret` arrived in Podman 4.7. Older Podman, such
+# as the 4.3 that Debian 12 ships, only hands a secret to a container, so there
+# the value is read back through a short-lived container with no network.
+_showsecret: bool | None = None  # unknown until the first read
+_read_back: dict[str, str] = {}
+
+
+def secret_exists(name: str) -> bool:
+    """Whether the secret exists, without reading it: works on every Podman."""
+    return (
+        subprocess.run(
+            ["podman", "secret", "inspect", name], capture_output=True
+        ).returncode
+        == 0
+    )
+
+
 def secret_get(name: str) -> str:
+    """The secret's value, or "" when there is no such secret."""
+    global _showsecret
+    if _showsecret is not False:
+        proc = subprocess.run(
+            [
+                "podman",
+                "secret",
+                "inspect",
+                name,
+                "--showsecret",
+                "--format",
+                "{{.SecretData}}",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            _showsecret = True
+            return proc.stdout.strip()
+        if "--showsecret" not in (proc.stderr or ""):
+            return ""  # no such secret
+        _showsecret = False
+    if name not in _read_back:
+        if not secret_exists(name):
+            return ""
+        _read_back[name] = _read_through_container(name)
+    return _read_back[name]
+
+
+def _read_through_container(name: str) -> str:
+    # The Tailscale image is already what mcps uses for small jobs on volumes.
     proc = subprocess.run(
         [
             "podman",
-            "secret",
-            "inspect",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--secret",
             name,
-            "--showsecret",
-            "--format",
-            "{{.SecretData}}",
+            "--entrypoint",
+            "cat",
+            TS_IMAGE,
+            f"/run/secrets/{name}",
         ],
         capture_output=True,
         text=True,
     )
-    return proc.stdout.strip() if proc.returncode == 0 else ""
+    if proc.returncode != 0:
+        # Never pass for "no secret": callers would make a new token or drop
+        # an API key instead of keeping the one that exists.
+        raise PodmanError(
+            f"could not read podman secret {name}; this Podman has no "
+            f"--showsecret (added in 4.7), and reading it through a container "
+            f"failed:\n{(proc.stderr or proc.stdout or '').strip()}"
+        )
+    return proc.stdout.strip()
 
 
 def secret_rm(name: str) -> None:
+    _read_back.pop(name, None)
     subprocess.run(["podman", "secret", "rm", name], capture_output=True)
 
 

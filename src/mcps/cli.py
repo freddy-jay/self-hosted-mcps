@@ -121,6 +121,11 @@ def read_authkey() -> str:
     return podman.secret_get(config.AUTHKEY_SECRET)
 
 
+def has_authkey() -> bool:
+    # Existence only: reading the value needs a container on Podman before 4.7.
+    return podman.secret_exists(config.AUTHKEY_SECRET)
+
+
 def migrate_authkey(cfg: dict[str, Any]) -> None:
     """Older versions kept the key in config.json; move it into a podman secret."""
     stale = cfg.pop("authkey", "")
@@ -435,7 +440,7 @@ def init(
     cfg = config.load()
     migrate_authkey(cfg)
     authkey = authkey or os.environ.get("TS_AUTHKEY", "")
-    stored = read_authkey()
+    stored = has_authkey()
     if not authkey and not stored:
         authkey = typer.prompt(
             "Tailscale auth key (tailscale.com/admin/settings/keys)", hide_input=True
@@ -1601,7 +1606,7 @@ def doctor() -> None:
     )
     cfg = config.load()
     migrate_authkey(cfg)
-    stored = bool(read_authkey())
+    stored = has_authkey()
     line(
         "auth key",
         stored,
