@@ -530,6 +530,43 @@ class RebuildCliTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertTrue(cli.read_meta("safe")["silent"])
 
+    def test_new_public_servers_take_the_token_only_in_the_header(self) -> None:
+        for flags, expected in (
+            (("--public",), True),
+            (("--public", "--url-token"), False),
+            (("--public", "--header-only"), True),
+        ):
+            with self.subTest(flags=flags):
+                cli.meta_path("safe").unlink(missing_ok=True)
+                result, _, _, calls = self.add(*flags, exists=False)
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(cli.read_meta("safe")["header_only"], expected)
+                app = next(c for c in calls if "mcps-safe-app" in c)
+                self.assertEqual("MCP_TOKEN_HEADER_ONLY=1" in app, expected)
+
+    def test_a_public_server_keeps_its_token_form_on_rebuild(self) -> None:
+        # Built before the setting existed: its clients may use the URL form.
+        self.deployed()
+        result, _, _, calls = self.add("--force", exists=True)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertFalse(cli.read_meta("safe")["header_only"])
+        app = next(c for c in calls if "mcps-safe-app" in c)
+        self.assertNotIn("MCP_TOKEN_HEADER_ONLY=1", app)
+        result, _, _, _ = self.add("--force", "--header-only", exists=True)
+        self.assertTrue(cli.read_meta("safe")["header_only"])
+        result, _, _, calls = self.add("--force", exists=True)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertTrue(cli.read_meta("safe")["header_only"])
+        app = next(c for c in calls if "mcps-safe-app" in c)
+        self.assertIn("MCP_TOKEN_HEADER_ONLY=1", app)
+
+    def test_a_private_server_going_public_is_header_only(self) -> None:
+        # A private server had no token, so no client uses the URL form.
+        self.deployed(public=False, public_url="")
+        result, _, _, _ = self.add("--force", "--public", exists=True)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertTrue(cli.read_meta("safe")["header_only"])
+
 
 class RestartTests(unittest.TestCase):
     def setUp(self) -> None:

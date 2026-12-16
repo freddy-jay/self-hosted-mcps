@@ -168,8 +168,8 @@ Common flags on `add`:
 | `--companion IMAGE` | run another program beside the server; see [companions](docs/companions.md) |
 | `--force` | replace an existing server with the same name |
 
-`mcps add --help` lists the advanced options (token, IP allowlist, silent mode,
-runtime image).
+`mcps add --help` lists the advanced options (token and where it is accepted,
+IP allowlist, silent mode, runtime image).
 
 ## Documentation
 
