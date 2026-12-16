@@ -25,7 +25,9 @@ function gateway(env = {}) {
     require(name) {
       if (name === 'node:http') return http;
       if (name === 'node:child_process') return { spawn(cmd, args, opts) {
-        state.child = { cmd, args, opts }; return new EventEmitter();
+        const proc = new EventEmitter();
+        proc.stderr = Object.assign(new EventEmitter(), { setEncoding() {} });
+        state.child = { cmd, args, opts, proc }; return proc;
       } };
       return require(name);
     },
@@ -149,4 +151,43 @@ test('header-only mode refuses the token in the URL but accepts the header', () 
   assert.equal(g.forwarded[0].path, `/${BRIDGE}/mcp`);
   assert.equal(g.child.opts.env.MCP_TOKEN_HEADER_ONLY, undefined);
   assert.match(g.logs.join('\n'), /bearer required, header only/);
+});
+
+// supergateway's JSON log line, as its jsonLogger writes it.
+const sgLine = (level, msg, data) => JSON.stringify({ time: '2026-12-16T00:00:00.000Z', level, msg, ...(data ? { data } : {}) });
+
+test('the hosted server stderr and failures reach the log; MCP traffic and the bridge path do not', () => {
+  const g = gateway();
+  const { args, opts, proc } = g.child;
+  assert.equal(args[args.indexOf('--logLevel') + 1], 'info');
+  assert.equal(args[args.indexOf('--logFormat') + 1], 'json');
+  assert.equal(JSON.stringify(opts.stdio), '["inherit","ignore","pipe"]'); // info lines go to stdout: dropped
+  g.logs.length = 0;
+  proc.stderr.emit('data', [
+    sgLine('error', 'Child stderr: icloud-mail-mcp: set ICLOUD_MAIL_ACCOUNT\nsecond line\n'),
+    sgLine('error', 'Child exited: code=1, signal=null'),
+    sgLine('error', 'Child process failure:', { name: 'Error', message: 'spawn ENOENT' }),
+    sgLine('error', 'Dropped a client message sent before the server connected:', { secret: 'mail body' }),
+    sgLine('error', `No API key is set ... /${BRIDGE}/mcp`),
+    sgLine('info', `StreamableHttp → Child: {"params":"mail body"} /${BRIDGE}/mcp`),
+  ].join('\n') + '\n');
+  assert.deepEqual(g.logs, [
+    '[server] icloud-mail-mcp: set ICLOUD_MAIL_ACCOUNT',
+    '[server] second line',
+    '[server] exited: code=1, signal=null',
+    '[server] process failure: spawn ENOENT',
+  ]);
+});
+
+test('server lines split across reads are joined; non-JSON output such as a crash trace is kept', () => {
+  const g = gateway();
+  const { proc } = g.child;
+  g.logs.length = 0;
+  const line = sgLine('error', 'Child stderr: boom');
+  proc.stderr.emit('data', line.slice(0, 10));
+  assert.deepEqual(g.logs, []);
+  proc.stderr.emit('data', line.slice(10) + '\nTypeError: crash\n');
+  proc.stderr.emit('data', sgLine('error', 'Child exited: code=1, signal=null'));
+  proc.stderr.emit('end');
+  assert.deepEqual(g.logs, ['[server] boom', 'TypeError: crash', '[server] exited: code=1, signal=null']);
 });
