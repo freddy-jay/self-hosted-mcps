@@ -25,6 +25,7 @@ from mcps import (
     config,
     detect,
     nodename,
+    oauth,
     podman,
     probe,
     tailnet,
@@ -196,6 +197,8 @@ def report_broken(
 
 # The gateway owns these; letting a user secret target one would collide with it.
 RESERVED_ENV = {
+    "MCP_AUTH",
+    "MCP_BRIDGE_PATH",
     "MCP_TOKEN",
     "MCP_ALLOW_CIDRS",
     "MCP_CMD",
@@ -210,7 +213,7 @@ def validate_env(key: str) -> None:
         validation.env_name(key)
     except ValueError as exc:
         fail(str(exc))
-    if key in RESERVED_ENV:
+    if key in RESERVED_ENV or key.startswith("MCP_OAUTH_"):
         fail(f"{key} is set by mcps itself. Use the gateway options instead.")
 
 
@@ -250,8 +253,14 @@ def app_args(
     has_token: bool,
     allow_cidrs: str,
     silent: bool = False,
+    *,
+    oauth_cfg: dict[str, Any] | None = None,
 ) -> tuple[str, ...]:
-    """Everything the app container needs beyond its image."""
+    """Everything the app container needs beyond its image.
+
+    With oauth_cfg the gateway signs users in through tsidp, and the bearer
+    token is not passed at all: OAuth replaces it.
+    """
     args: list[str] = ["--cap-drop=ALL", "--security-opt=no-new-privileges"]
     validate_env_keys(env_keys)
     for key in env_keys:
@@ -262,7 +271,13 @@ def app_args(
     bridge = podman.secret_name(name, "bridge")
     if podman.secret_get(bridge):
         args += ["--secret", f"{bridge},type=env,target=MCP_BRIDGE_PATH"]
-    if has_token:
+    if oauth_cfg is not None:
+        try:
+            args += oauth.app_args(name, oauth_cfg)
+        except ValueError as exc:
+            fail(str(exc))
+        allow_cidrs = oauth.with_tailnet(allow_cidrs)
+    elif has_token:
         args += ["-e", "MCP_REQUIRE_TOKEN=1"]
         args += [
             "--secret",
@@ -297,6 +312,7 @@ def restart_app(name: str) -> None:
         bool(meta.get("public")),
         meta.get("allow_cidrs", ""),
         bool(meta.get("silent")),
+        oauth_cfg=config.load() if meta.get("auth") == "oauth" else None,
     )
     podman.run("rm", "-f", "-t", "3", f"{pod}-app", check=False)
     podman.run(
@@ -467,6 +483,64 @@ def init(
         or "[yellow]unknown - install Tailscale on this machine[/yellow]"
     )
     console.print(f"  tailnet: {tail}")
+
+
+@app.command()
+def tsidp(
+    issuer: str = typer.Option(
+        ..., "--issuer", help="Your tsidp URL, e.g. https://idp.tail1234.ts.net"
+    ),
+    client_id: str = typer.Option(
+        ..., "--client-id", help="The client ID of the OIDC client made in tsidp."
+    ),
+    allow: list[str] = typer.Option(
+        ...,
+        "--allow",
+        help="Tailscale login (user@domain) or sub:<user ID> that may sign in; repeatable.",
+    ),
+    secret_stdin: bool = typer.Option(
+        False, "--secret-stdin", help="Read the client secret from stdin."
+    ),
+) -> None:
+    """Set up OAuth sign-in through tsidp, for servers added with --oauth."""
+    try:
+        settings = {
+            "issuer": oauth.issuer(issuer),
+            "client_id": oauth.client_id(client_id),
+            "allow": oauth.allowlist(allow),
+        }
+    except ValueError as exc:
+        fail(str(exc))
+    if secret_stdin:
+        secret = sys.stdin.read().strip()
+    else:
+        secret = typer.prompt("tsidp client secret", hide_input=True).strip()
+    if not secret or any(c.isspace() for c in secret):
+        fail("the tsidp client secret is empty or contains spaces")
+    podman.secret_set(oauth.CLIENT_SECRET, secret)
+    cfg = config.load()
+    cfg["tsidp"] = settings
+    config.save(cfg)
+    console.print(f"[green]+[/green] OAuth sign-in through {settings['issuer']}")
+    console.print(f"  allowed: {settings['allow']}")
+    console.print(
+        "  tsidp must run with -funnel so servers can reach its token endpoint;"
+    )
+    console.print("  sign-in itself stays on your tailnet.")
+    console.print(
+        "  Servers already using OAuth pick this up on: mcps add <source> --force"
+    )
+
+
+def tsidp_reachable(app_container: str, issuer: str) -> bool:
+    """Can the gateway fetch tsidp's discovery document? It needs Funnel on tsidp."""
+    script = (
+        "fetch(process.argv[1] + '/.well-known/openid-configuration',"
+        " {signal: AbortSignal.timeout(15000)})"
+        ".then(r => r.json()).then(m => process.exit(m.issuer === process.argv[1] ? 0 : 1),"
+        " () => process.exit(1))"
+    )
+    return podman.exec_in(app_container, "node", "-e", script, issuer).returncode == 0
 
 
 def check_saved_tunnel(name: str, previous: dict[str, Any]) -> None:
@@ -670,6 +744,24 @@ def handshake(
         raise typer.Exit(1) from None
 
 
+def oauth_handshake(name: str, url: str, issuer: str) -> str:
+    """For an OAuth server: the URL asks for sign-in, and the pod reaches tsidp."""
+    console.print("[cyan]->[/cyan] checking OAuth sign-in")
+    app_container = f"{podman.pod_name(name)}-app"
+    try:
+        result = probe.oauth_challenge(url)
+    except probe.ProbeError as exc:
+        report_broken(name, url, exc, local_healthy(app_container), "")
+        raise typer.Exit(1) from None
+    if not tsidp_reachable(app_container, issuer):
+        fail(
+            f"{name} cannot reach tsidp at {issuer}, so nobody can sign in. "
+            "Run tsidp with -funnel (TSIDP_USE_FUNNEL=1): servers call its token "
+            "endpoint over the internet, while sign-in stays on your tailnet."
+        )
+    return result
+
+
 @app.command()
 def add(
     target: str = typer.Argument(
@@ -702,6 +794,11 @@ def add(
         "--silent/--no-silent",
         rich_help_panel="Advanced",
         help="Drop unauthorised requests instead of answering 401. Rebuilds preserve this setting when omitted.",
+    ),
+    use_oauth: bool | None = typer.Option(
+        None,
+        "--oauth/--no-oauth",
+        help="Sign users in through tsidp instead of a bearer token (needs --public and mcps tsidp). Rebuilds keep it when omitted.",
     ),
     new_token: bool = typer.Option(
         False,
@@ -823,12 +920,33 @@ def add(
         fail(
             "--public needs HTTPS: Funnel is TLS-only on port 443. Run: mcps init --https"
         )
+    if use_oauth is None:
+        use_oauth = previous.get("auth") == "oauth"
+    oauth_cfg: dict[str, Any] | None = None
+    if use_oauth:
+        if not public:
+            fail(
+                "--oauth needs --public: OAuth is for clients that reach the server over Funnel"
+            )
+        if silent:
+            fail(
+                "--oauth cannot be used with silent mode: clients find sign-in from the 401"
+            )
+        try:
+            oauth.settings(cfg)
+        except ValueError:
+            fail("OAuth is not set up yet. Run: mcps tsidp --help")
+        if not podman.secret_get(oauth.CLIENT_SECRET):
+            fail("the tsidp client secret is missing. Run: mcps tsidp --help")
+        oauth_cfg = cfg
     exists = podman.pod_exists(name)
     if exists and not force:
         fail(f"'{name}' already exists. Use --force to replace it, or mcps rm {name}.")
 
     token = (
-        resolve_token(name, from_stdin=token_stdin, rotate=new_token) if public else ""
+        resolve_token(name, from_stdin=token_stdin, rotate=new_token)
+        if public and not use_oauth
+        else ""
     )
 
     if allow_file and allow:
@@ -898,6 +1016,9 @@ def add(
         ensure_bridge_path(name)
         if token:
             podman.secret_set(podman.secret_name(name, "token"), token)
+        elif use_oauth:
+            # OAuth replaces the bearer token; a kept copy would open nothing.
+            podman.secret_rm(podman.secret_name(name, "token"))
         podman.run(
             "run",
             "-d",
@@ -907,7 +1028,9 @@ def add(
             f"{pod}-app",
             "--restart",
             "always",
-            *app_args(name, env_keys, bool(token), allow_cidrs, silent),
+            *app_args(
+                name, env_keys, bool(token), allow_cidrs, silent, oauth_cfg=oauth_cfg
+            ),
             image,
         )
         if sidecar:
@@ -943,6 +1066,7 @@ def add(
             "image": image,
             "public": public,
             "token_fingerprint": token_fingerprint(token) if token else "",
+            "auth": "oauth" if use_oauth else "",
             "allow_cidrs": allow_cidrs,
             "allow_source": allow_source,
             "ts_extra_args": ts_extra_args,
@@ -972,7 +1096,12 @@ def add(
             name, {**read_meta(name), "url": url, "public_url": exposed, "ip": ip}
         )
 
-    server_name = handshake(name, url, token, allow_cidrs, has_companion=bool(sidecar))
+    if oauth_cfg is not None:
+        server_name = oauth_handshake(name, url, oauth.settings(oauth_cfg)["issuer"])
+    else:
+        server_name = handshake(
+            name, url, token, allow_cidrs, has_companion=bool(sidecar)
+        )
     if previous.get("tunnel_id") and not tunnels.wait_ready(name):
         fail(
             f"MCP server is running, but its OpenAI tunnel is not ready. See: mcps logs {name} --tunnel"
@@ -983,13 +1112,28 @@ def add(
             f"MCP server is running, but its companion container is not staying up. See: mcps logs {name} --companion"
         )
     console.print(f"\n[green]+[/green] [bold]{name}[/bold] is live ({server_name})")
-    show_endpoint(name, url, exposed, token, public, ts_container, allow_cidrs)
+    show_endpoint(
+        name,
+        url,
+        exposed,
+        token,
+        public,
+        ts_container,
+        allow_cidrs,
+        oauth=bool(use_oauth),
+    )
     url_change_notice(previous.get("url", ""), url)
     name_warning(name, dns_name)
     if sidecar:
         console.print(
             f"\n  companion: [bold]{sidecar.image}[/bold], on the pod's 127.0.0.1"
         )
+
+
+def _callback(url: str) -> str:
+    from mcps.oauth import callback_url
+
+    return callback_url(url)
 
 
 def show_endpoint(
@@ -1000,6 +1144,8 @@ def show_endpoint(
     public: bool,
     ts_container: str,
     allow_cidrs: str = "",
+    *,
+    oauth: bool = False,
 ) -> None:
     if not public:
         console.print(f"\n  on your tailnet:  [bold]{url}[/bold]")
@@ -1033,6 +1179,14 @@ def show_endpoint(
         err.print(funnel_acl(config.load()))
         return
 
+    if oauth:
+        console.print("\n  on the public internet, with sign-in through tsidp:")
+        console.print(f"    [bold]{url}[/bold]")
+        console.print(f"  Add this redirect URI to your tsidp client: {_callback(url)}")
+        console.print(
+            "  Add the URL as a connector with no token; sign in from a device on your tailnet."
+        )
+        return
     console.print("\n  on the public internet, with the bearer token:")
     console.print(f"    [bold]{url}[/bold]")
     console.print(f"  Retrieve your credential explicitly: mcps token {name}")
@@ -1098,6 +1252,8 @@ def remove(
     podman.destroy(name)
     if not keep_data:
         companions.remove_volumes(name)
+        # Registered OAuth clients and refresh tokens.
+        podman.run("volume", "rm", "-f", oauth.volume(name), check=False)
     if not keep_image:
         podman.run("rmi", "-f", f"localhost/mcps-{name}:latest", check=False)
     podman.secret_rm(podman.secret_name(name, "token"))
@@ -1193,6 +1349,7 @@ def restart(
         bool(meta.get("public")),
         f"{pod}-ts",
         meta.get("allow_cidrs", ""),
+        oauth=meta.get("auth") == "oauth",
     )
     url_change_notice(previous_url, url)
     name_warning(name, dns_name)
@@ -1212,6 +1369,8 @@ def token(
     meta = read_meta(name)
     if not meta.get("public"):
         fail("this is a tailnet-only server; it does not use a bearer token")
+    if meta.get("auth") == "oauth":
+        fail(f"{name} signs users in with OAuth through tsidp; it has no bearer token")
     if rotate:
         fresh = secrets.token_urlsafe(32)
         podman.secret_set(secret, fresh)

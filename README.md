@@ -147,6 +147,7 @@ mcps ls             what's running, and its URL
 mcps logs <name>    server output (--tailscale, --tunnel or --companion for a sidecar, -f to follow)
 mcps restart <name>
 mcps token <name>   show the bearer token of a public server (--rotate replaces it)
+mcps tsidp          set up OAuth sign-in through tsidp, for servers added with --oauth
 mcps client <name>  print client configuration (Codex by default, --client openai)
 mcps tunnel <name>  set up private access from hosted OpenAI clients
 mcps secrets        add / ls / rm a server's environment secrets
@@ -162,6 +163,7 @@ Common flags on `add`:
 | `--name` | the server's name; its tailnet hostname becomes `mcp-<name>` |
 | `-e KEY=VALUE`, `--env-file` | API keys and settings the server needs |
 | `--public` | also publish it on the internet, behind a bearer token |
+| `--oauth` | with `--public`: sign in through [tsidp](docs/public-access.md#oauth-sign-in-through-tsidp) instead of a bearer token |
 | `--subdir src/foo` | a server inside a monorepo; the whole repo stays the build context |
 | `--cmd "node dist/x.js"` | the detected start command was wrong |
 | `--ref v1.2.0` | build a branch or tag |

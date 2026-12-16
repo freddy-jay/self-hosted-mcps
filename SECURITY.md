@@ -21,9 +21,24 @@ rotate upstream API keys at their provider.
   80 goes through the gateway. Servers built before this change serve `/mcp` on
   8081 until rebuilt with `mcps add --force`. Granting only `tag:mcp:443` (see
   docs/public-access.md) remains the stronger control. Funnel carries 443 only.
-- Public servers use a shared bearer credential, not OAuth or per-user scopes.
-  Anyone holding the token can invoke the server's tools. Keep client approvals
-  enabled, especially for write tools; server output can contain prompt injection.
+- Public servers use a shared bearer credential by default: anyone holding the
+  token can invoke the server's tools. With `--oauth`, the gateway is an OAuth
+  server instead and the bearer token is deleted. Users sign in through tsidp,
+  which identifies the browser's tailnet device, and only the logins given to
+  `mcps tsidp --allow` get tokens. There are no per-tool scopes. Keep client
+  approvals enabled, especially for write tools; server output can contain
+  prompt injection.
+- OAuth trusts tsidp's `email` claim without `email_verified`, which tsidp does
+  not send; it is the Tailscale login. That is why the gateway accepts no issuer
+  but a `*.ts.net` tsidp origin. tsidp must run with Funnel so the gateway can
+  reach its token endpoint: its token, userinfo, introspection, discovery and
+  key endpoints are then on the internet. tsidp refuses authorization and client
+  registration over Funnel, so sign-in itself needs the tailnet. tsidp is
+  experimental software; keep it updated.
+- OAuth state (registered clients and hashed refresh tokens) is kept in the
+  `mcps-oauth-NAME` volume. Access tokens live in memory for an hour. Removing a
+  login from the allowlist and rebuilding ends its access tokens and refresh
+  tokens at once.
 - Prefer Authorization headers. Token-in-path compatibility is supported, but
   URLs can leak into client history, proxy logs and screenshots. The gateway does
   not log request URLs or pass its authorization header to the MCP process.

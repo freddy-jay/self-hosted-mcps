@@ -20,7 +20,8 @@ COPY oauth.js /usr/local/lib/mcps-oauth.js
 ARG MCP_UID=10001
 RUN groupadd --gid ${MCP_UID} mcp \
     && useradd --uid ${MCP_UID} --gid mcp --home-dir /home/mcp --create-home --shell /usr/sbin/nologin mcp \
-    && install -d -o mcp -g mcp /app
+    && install -d -o mcp -g mcp /app \
+    && install -d -o mcp -g mcp -m 700 /var/lib/mcps-oauth
 
 ENV UV_LINK_MODE=copy \
     UV_PYTHON_INSTALL_DIR=/opt/uv-python \

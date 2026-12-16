@@ -75,6 +75,64 @@ bw get password mcp-time | mcps add pypi:mcp-server-time --name time --public --
   headers, `<public-url>/<token>` also works; treat that URL as a password, since
   URLs end up in history, logs and screenshots.
 
+## OAuth sign-in through tsidp
+
+With `--oauth`, a public server asks MCP clients such as claude.ai and ChatGPT
+to sign in, instead of taking a bearer token. The gateway is the OAuth server
+the clients talk to. Who you are comes from
+[tsidp](https://github.com/tailscale/tsidp), the Tailscale OpenID Connect
+provider, which identifies the browser by its tailnet device. Only the logins
+you allow get in. The server's bearer token is deleted; `--no-oauth` on a
+rebuild goes back to a new one.
+
+**1. Run tsidp with Funnel and a state directory.** The gateway calls tsidp's
+token endpoint from the pod, over the internet, so tsidp needs `-funnel`
+(`TSIDP_USE_FUNNEL=1`). tsidp refuses sign-in and client registration over
+Funnel, so signing in still needs a device on your tailnet. Give it a
+persistent `-dir`, or it forgets its clients and signing key on restart.
+
+**2. Create a client in tsidp's admin UI.** Opening the UI needs the
+`allow_admin_ui` capability in your tailnet policy (see tsidp's README). Add the
+redirect URI `https://mcp-<name>.<tailnet>.ts.net/oauth/callback` for each
+server; `mcps add --oauth` prints it. One client serves every server.
+
+**3. Store the settings once:**
+
+```sh
+mcps tsidp --issuer https://idp.<tailnet>.ts.net --client-id <client-id> --allow you@example.com
+```
+
+It asks for the client secret with hidden input (or reads it with
+`--secret-stdin`) and keeps it as a Podman secret. `--allow` takes a Tailscale
+login or `sub:<user ID>`, and repeats.
+
+**4. Add or rebuild the server:**
+
+```sh
+mcps add owner/repo --public --oauth
+```
+
+`add` checks that the public URL answers 401 with OAuth metadata for itself and
+that the pod can fetch tsidp's discovery document. It cannot sign in for you, so
+it does not call the tools: connect a client to finish the check. Rebuilds keep
+OAuth. Silent mode cannot be combined with it, since clients find sign-in from
+the 401.
+
+**5. Connect a client** with the URL and no token, then sign in from a device on
+your tailnet. tsidp refuses devices with tags: use a device that belongs to you.
+
+- Access tokens last an hour, refresh tokens 30 days, and both are bound to one
+  server. To remove someone, run `mcps tsidp` again without their login and
+  rebuild the server with `mcps add <source> --force`: their tokens stop working
+  at once.
+- Registered clients and hashed refresh tokens live in the `mcps-oauth-<name>`
+  volume. `mcps rm` deletes it unless you pass `--keep-data`.
+- With an IP allowlist, OAuth servers also admit the Tailscale ranges, because
+  your browser reaches the sign-in pages over the tailnet. Include every
+  outbound range your client's provider lists: Anthropic's
+  [IP addresses](https://platform.claude.com/docs/en/api/ip-addresses) page lists
+  more than one, and connectors can come from either.
+
 ## Secrets
 
 The token, your Tailscale auth key and every `-e` / `--env-file` variable are

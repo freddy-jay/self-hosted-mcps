@@ -30,6 +30,10 @@ URL. Paste the bearer token from `mcps token <name>` into the header field if
 your account has one. Otherwise use the token-in-URL form,
 `<public-url>/<token>`, and treat that URL as a password.
 
+A server added with `--oauth` needs no token: add the URL as a connector and
+sign in when claude.ai asks, from a device on your tailnet. See
+[OAuth sign-in through tsidp](public-access.md#oauth-sign-in-through-tsidp).
+
 ## OpenAI Codex
 
 Print a configuration entry. Credentials are never retrieved or embedded:
@@ -38,8 +42,9 @@ Print a configuration entry. Credentials are never retrieved or embedded:
 mcps client time
 ```
 
-Add the output to `~/.codex/config.toml`. For a public server it includes
-`bearer_token_env_var = "MCPS_TIME_TOKEN"`. Set that variable in the environment
+Add the output to `~/.codex/config.toml`. For a public server with a bearer
+token it includes `bearer_token_env_var = "MCPS_TIME_TOKEN"`; a server added
+with `--oauth` has no token to set. Set that variable in the environment
 Codex runs in. A tailnet-only server needs no token.
 
 ```sh
@@ -84,6 +89,6 @@ create a developer-mode app, select **Tunnel**, and choose the tunnel.
 For a direct public URL, ChatGPT's setup and authentication depend on your
 account and the current product UI; see
 [Connect and test](https://developers.openai.com/plugins/deploy/connect-chatgpt).
-This gateway implements a shared bearer token, not OAuth discovery or per-user
-authorization. If your ChatGPT setup requires OAuth, put a compatible OAuth
-gateway in front. Never disable bearer authentication to make it connect.
+If your ChatGPT setup requires OAuth, add the server with `--public --oauth`
+(see [OAuth sign-in through tsidp](public-access.md#oauth-sign-in-through-tsidp)).
+Never disable authentication to make it connect.

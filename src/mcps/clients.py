@@ -19,16 +19,23 @@ def render(name: str, meta: dict[str, Any], client: str) -> str:
     ):
         raise ValueError("server has no valid HTTP endpoint; run mcps add first")
     public = bool(meta.get("public"))
+    # An OAuth server has no static token: clients sign in through tsidp.
+    signed_in = meta.get("auth") == "oauth"
     variable = "MCPS_" + name.upper().replace("-", "_") + "_TOKEN"
     if client == "codex":
         lines = [f"[mcp_servers.{json.dumps(name)}]", f"url = {json.dumps(url)}"]
-        if public:
+        if public and not signed_in:
             lines.append(f"bearer_token_env_var = {json.dumps(variable)}")
         return "\n".join(lines)
     if client == "openai":
         if not public or parsed.scheme != "https":
             raise ValueError(
                 "this direct-URL API example needs --public; for private OpenAI access use mcps tunnel NAME and the Secure MCP Tunnel guide"
+            )
+        if signed_in:
+            raise ValueError(
+                "this server signs users in with OAuth, so the API example has no token to send; "
+                "connect it in ChatGPT, or use mcps tunnel NAME"
             )
         tool = {
             "type": "mcp",

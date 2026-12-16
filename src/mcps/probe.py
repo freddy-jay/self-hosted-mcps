@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 import time
 import urllib.error
@@ -10,6 +11,7 @@ import urllib.request
 from email.message import Message
 from http.client import HTTPResponse
 from typing import IO, Any, cast
+from urllib.parse import urlsplit
 
 INITIALIZE = {
     "jsonrpc": "2.0",
@@ -128,6 +130,72 @@ def initialize(url: str, token: str = "", attempts: int = 12, gap: float = 5.0) 
             )
         except ProbeError as exc:
             last = exc
+        if attempt < attempts - 1:
+            time.sleep(gap)
+    raise last
+
+
+_RESOURCE_METADATA = re.compile(r'resource_metadata="([^"]+)"')
+
+
+def _challenge(url: str) -> None:
+    """Raise ProbeError unless the URL asks for OAuth sign-in for itself."""
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(INITIALIZE).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        },
+        method="POST",
+    )
+    try:
+        _open(request, timeout=20).close()
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
+            raise ProbeError(
+                f"HTTP {exc.code} {exc.reason}", status_code=exc.code
+            ) from None
+        found = _RESOURCE_METADATA.search(exc.headers.get("WWW-Authenticate", ""))
+    else:
+        raise ProbeError("the server answered without sign-in: OAuth is not on")
+    if not found:
+        raise ProbeError("the 401 does not point at OAuth metadata", status_code=401)
+    metadata = found.group(1)
+    # Only follow a pointer on the server's own origin.
+    if urlsplit(metadata)[:2] != urlsplit(url)[:2]:
+        raise ProbeError("the OAuth metadata is on another host", status_code=401)
+    try:
+        with _open(urllib.request.Request(metadata), timeout=20) as response:
+            data = json.loads(response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        raise ProbeError(
+            f"OAuth metadata: HTTP {exc.code} {exc.reason}", status_code=exc.code
+        ) from None
+    except json.JSONDecodeError:
+        raise ProbeError("the OAuth metadata is not JSON") from None
+    if not isinstance(data, dict) or data.get("resource") != url:
+        raise ProbeError("the OAuth metadata names another resource")
+
+
+def oauth_challenge(url: str, attempts: int = 12, gap: float = 5.0) -> str:
+    """Check that an OAuth server asks MCP clients to sign in; raise ProbeError.
+
+    Without a user's sign-in this cannot call the tools, so it proves the
+    route and the gateway's OAuth mode, not the MCP process.
+    """
+    last = ProbeError("no response")
+    for attempt in range(attempts):
+        try:
+            _challenge(url)
+            return "OAuth sign-in"
+        except ProbeError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            last = ProbeError(
+                str(reason), dns_failure=isinstance(reason, socket.gaierror)
+            )
         if attempt < attempts - 1:
             time.sleep(gap)
     raise last
