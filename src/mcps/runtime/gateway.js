@@ -50,12 +50,50 @@ const child = spawn(
     "--healthEndpoint", "/healthz",
     "--stateful",
     "--sessionTimeout", String(SESSION_TIMEOUT_MS),
-    "--logLevel", "none",
+    "--logLevel", "info",
+    "--logFormat", "json",
   ],
-  { stdio: "inherit", env: childEnv },
+  { stdio: ["inherit", "ignore", "pipe"], env: childEnv },
 );
 child.on("error", () => { console.error("[mcps] bridge failed to start"); process.exit(1); });
 child.on("exit", (code) => process.exit(code === null ? 1 : code));
+
+// --- the hosted server's own output ------------------------------------------
+// supergateway's info lines carry every MCP message and the secret bridge path,
+// so its stdout goes nowhere. Its error lines are JSON, one per line on stderr.
+// Of those, only what the hosted server says and how it fails is shown: a
+// server that cannot start must be visible in `mcps logs`.
+const SERVER_EVENTS = ["Child exited: ", "Child process failure", "Child non-JSON: ", "Fatal error"];
+
+function serverLines(line) {
+  let entry;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return [line]; // not a log entry, such as a crash trace: keep it
+  }
+  if (!entry || entry.level !== "error" || typeof entry.msg !== "string") return [];
+  if (entry.msg.startsWith("Child stderr: ")) {
+    return entry.msg.slice("Child stderr: ".length).split("\n").filter((s) => s.trim()).map((s) => `[server] ${s}`);
+  }
+  if (!SERVER_EVENTS.some((prefix) => entry.msg.startsWith(prefix))) return [];
+  const detail = entry.data && typeof entry.data.message === "string" ? ` ${entry.data.message}` : "";
+  return [`[server] ${entry.msg.replace(/^Child /, "")}${detail}`];
+}
+
+let pending = "";
+child.stderr.setEncoding("utf8");
+child.stderr.on("data", (chunk) => {
+  const lines = (pending + chunk).split("\n");
+  pending = lines.pop();
+  for (const line of lines) {
+    if (line.trim()) for (const out of serverLines(line)) console.error(out);
+  }
+});
+child.stderr.on("end", () => {
+  if (pending.trim()) for (const out of serverLines(pending)) console.error(out);
+  pending = "";
+});
 
 // --- source IP allowlist ---------------------------------------------------
 

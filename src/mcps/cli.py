@@ -678,6 +678,26 @@ def handshake(
         raise typer.Exit(1) from None
 
 
+def stranded_secrets(name: str, target: str) -> tuple[str, list[str]] | None:
+    """Secrets stored for the source's default name, when `--name` picks another.
+
+    A server's README tells people to run `mcps secrets add <repo-name> ...`
+    before `mcps add`. Deployed under another name, the server would start
+    without them and fail on its first request.
+    """
+    default = detect.default_name(target)
+    if default == name:
+        return None
+    try:
+        waiting = read_meta(default)
+    except ValueError:
+        return None
+    keys = waiting.get("env_keys", [])
+    if not keys or waiting.get("url") or podman.pod_exists(default):
+        return None  # nothing stored, or a server of its own
+    return default, sorted(keys)
+
+
 @app.command()
 def add(
     target: str = typer.Argument(
@@ -803,6 +823,20 @@ def add(
     except ValueError as exc:
         fail(str(exc))
     previous = read_meta(name)
+    stranded = (
+        None
+        if previous.get("env_keys") or env or env_file
+        else stranded_secrets(name, target)
+    )
+    if stranded:
+        default, keys = stranded
+        fail(
+            f"{', '.join(keys)} {'is' if len(keys) == 1 else 'are'} stored for '{default}', "
+            f"not for '{name}', so the server would start without "
+            f"{'it' if len(keys) == 1 else 'them'}.\n"
+            f"  Deploy it as '{default}': mcps add {target} --name {default}\n"
+            f"  or store them for '{name}': mcps secrets add {name} --name {keys[0]}"
+        )
     if previous.get("tunnel_id"):
         # Validate before fetching/building or removing the working pod.
         check_saved_tunnel(name, previous)
