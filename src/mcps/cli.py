@@ -514,13 +514,13 @@ def resolve_token(name: str, *, from_stdin: bool, rotate: bool) -> str:
 
 def resolve_allowlist(
     previous: dict[str, Any], allow: list[str], allow_file: Path | None
-) -> tuple[str, str]:
-    """A public server's IP policy and where it came from: (cidrs, source).
+) -> tuple[str, str, list[str]]:
+    """A public server's IP policy: (cidrs, where it came from, entries as written).
 
-    Opt in only where the proxy supplies a trustworthy source address.
+    Opt in only where the proxy supplies a trustworthy source address. The
+    entries keep presets such as `anthropic` by name, so a rebuild expands them
+    with this version's ranges rather than the ones saved at the last build.
     """
-    allow_cidrs = ""
-    allow_source = ""
     default_file = config.ALLOWLIST_PATH if config.ALLOWLIST_PATH.exists() else None
     # A flag-less rebuild keeps a policy the user chose with --allow or
     # --allow-file. One that came from the default file follows that file,
@@ -532,17 +532,20 @@ def resolve_allowlist(
     )
     try:
         if allow or allow_file:
-            allow_cidrs = access.resolve(allow, allow_file)
-            allow_source = "explicit"
+            written = access.entries(allow, allow_file)
+            source = "explicit"
         elif keep_saved:
-            allow_cidrs = access.resolve(previous["allow_cidrs"].split(","), None)
-            allow_source = previous.get("allow_source", "")
+            # Servers built before entries were saved have only the CIDRs.
+            written = previous.get("allow_entries") or access.entries(
+                previous["allow_cidrs"].split(","), None
+            )
+            source = previous.get("allow_source", "")
         else:
-            allow_cidrs = access.resolve([], default_file)
-            allow_source = "file" if default_file else ""
+            written = access.entries([], default_file)
+            source = "file" if default_file else ""
+        return access.resolve(written, None), source, written
     except (ValueError, OSError) as exc:
         fail(str(exc))
-    return allow_cidrs, allow_source
 
 
 def _unquote(value: str) -> str:
@@ -731,7 +734,7 @@ def add(
         [],
         "--allow",
         rich_help_panel="Advanced",
-        help="Restrict source IPs (CIDR); repeatable. Usually unnecessary.",
+        help="Restrict source IPs (CIDR, or a preset such as anthropic); repeatable.",
     ),
     allow_file: Path = typer.Option(
         None,
@@ -851,8 +854,8 @@ def add(
 
     if allow_file and allow:
         fail("use --allow-file or --allow, not both")
-    allow_cidrs, allow_source = (
-        resolve_allowlist(previous, allow, allow_file) if public else ("", "")
+    allow_cidrs, allow_source, allow_entries = (
+        resolve_allowlist(previous, allow, allow_file) if public else ("", "", [])
     )
 
     pairs = parse_env(env, env_file)
@@ -963,6 +966,7 @@ def add(
             "token_fingerprint": token_fingerprint(token) if token else "",
             "allow_cidrs": allow_cidrs,
             "allow_source": allow_source,
+            "allow_entries": allow_entries,
             "ts_extra_args": ts_extra_args,
             "authkey_fingerprint": authkey_fingerprint,
             "env_keys": env_keys,

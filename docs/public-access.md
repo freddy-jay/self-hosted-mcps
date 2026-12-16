@@ -127,8 +127,8 @@ mcps add owner/repo --public --allow 192.0.2.0/24 --allow 2001:db8::/64
 ```
 
 - Copy [`allowlist.example.txt`](../allowlist.example.txt) to
-  `~/.mcps/allowlist.txt` to apply it to every new public server. One address or
-  CIDR per line; blank lines and `#` comments are ignored.
+  `~/.mcps/allowlist.txt` to apply it to every new public server. One address,
+  CIDR or preset per line; blank lines and `#` comments are ignored.
 - A running server keeps its saved policy until you rebuild it with `--force`.
   A policy set with `--allow` or `--allow-file` survives rebuilds instead of
   following the default file.
@@ -143,14 +143,20 @@ pass it in `X-Forwarded-For` beside a `Tailscale-Funnel-Request` header, but
 confirm it on your own setup first: if the gateway sees no usable address, an
 allowlist blocks legitimate requests too, and you should use `--allow any`.
 
-To admit one provider plus your own tailnet, give the provider's published
-outbound range and the two Tailscale ranges. The first range below is a
-documentation placeholder; Anthropic publishes its real one at
-[IP addresses](https://platform.claude.com/docs/en/api/ip-addresses):
+To admit only claude.ai plus your own tailnet, use the `anthropic` preset and
+the two Tailscale ranges:
 
 ```sh
-mcps add owner/repo --force --allow 192.0.2.0/24 --allow 100.64.0.0/10 --allow fd7a:115c:a1e0::/48
+mcps add owner/repo --force --allow anthropic --allow 100.64.0.0/10 --allow fd7a:115c:a1e0::/48
 ```
+
+`anthropic` stands for the outbound ranges Anthropic publishes at
+[IP addresses](https://platform.claude.com/docs/en/api/ip-addresses):
+`160.79.104.0/21` and `153.61.208.0/20` (checked 2026-12-16; no IPv6 range is
+listed). Connectors and MCP tool calls come from these. A preset works in the
+allowlist file too, and the server's saved policy keeps it by name: when a
+release of `mcps` updates the ranges, the next `mcps add --force` applies them.
+A server saved before presets existed keeps the addresses it has.
 
 An IP allowlist does not identify your account: provider ranges are shared by
 other customers. Rejection logs omit URLs, tokens, query strings and raw

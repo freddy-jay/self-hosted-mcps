@@ -555,6 +555,28 @@ class AllowlistRebuildTests(unittest.TestCase):
         meta = self.rebuild({"public": True, "allow_cidrs": "192.0.2.0/24"})
         self.assertEqual(meta["allow_cidrs"], "192.0.2.0/24")
 
+    def test_a_preset_is_saved_by_name_and_expanded_again_on_rebuild(self) -> None:
+        from mcps import access
+
+        chosen = self.rebuild(
+            {"public": True, "allow_cidrs": ""}, "--allow", "anthropic"
+        )
+        self.assertEqual(chosen["allow_entries"], ["anthropic"])
+        self.assertEqual(chosen["allow_cidrs"], ",".join(access.PRESETS["anthropic"]))
+        # A later release with new ranges applies them on the next rebuild.
+        with patch.dict(access.PRESETS, {"anthropic": ("198.51.100.0/24",)}):
+            rebuilt = self.rebuild(chosen)
+        self.assertEqual(rebuilt["allow_cidrs"], "198.51.100.0/24")
+        self.assertEqual(rebuilt["allow_source"], "explicit")
+
+    def test_a_default_file_can_name_a_preset(self) -> None:
+        from mcps import access
+
+        self.default_file.write_text("anthropic\n", encoding="utf-8")
+        meta = self.rebuild({"public": False, "allow_cidrs": ""}, "--public")
+        self.assertEqual(meta["allow_cidrs"], ",".join(access.PRESETS["anthropic"]))
+        self.assertEqual(meta["allow_entries"], ["anthropic"])
+
 
 if __name__ == "__main__":
     unittest.main()
