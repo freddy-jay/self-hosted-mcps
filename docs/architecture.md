@@ -40,6 +40,12 @@ Node, Python, uv and the bridge, so a repository needs no Dockerfile of its own.
 `requirements.txt` and picks the install and start commands. `--cmd` overrides
 the start command when the guess is wrong.
 
+A Python project with a `uv.lock` is installed with `uv sync --locked`: exactly
+the versions the author locked, on the Python its `.python-version` names. A
+lock that no longer matches `pyproject.toml` fails the build. Without a lock,
+`add` still takes the Python version from `.python-version` when there is one,
+and otherwise the newest that `requires-python` allows.
+
 ## Checking
 
 Before reporting success, `add` runs a real MCP `initialize` handshake and a
