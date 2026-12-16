@@ -26,9 +26,13 @@ It also prints an `mcpServers` JSON block for clients configured that way.
 ## claude.ai
 
 Publish the server with `--public`, then add a custom connector on its public
-URL. Paste the bearer token from `mcps token <name>` into the header field if
-your account has one. Otherwise use the token-in-URL form,
-`<public-url>/<token>`, and treat that URL as a password.
+URL. Under Request headers, add `Authorization` with the value
+`Bearer <token>`, using the token from `mcps token <name>`. claude.ai sends the
+value exactly as typed, so include `Bearer ` and the space. Request headers are
+available on every claude.ai plan
+([Anthropic's docs](https://claude.com/docs/connectors/custom/remote-mcp)).
+You can't edit a connector's headers later: after `mcps token <name> --rotate`,
+remove the connector and add it again.
 
 ## OpenAI Codex
 

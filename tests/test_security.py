@@ -9,7 +9,7 @@ from unittest.mock import patch
 import typer
 from typer.testing import CliRunner
 
-from mcps import cli, config, detect, podman, validation
+from mcps import cli, config, detect, podman, probe, validation
 
 
 class SecurityTests(unittest.TestCase):
@@ -110,6 +110,56 @@ class SecurityTests(unittest.TestCase):
         with patch.object(podman, "secret_get", return_value=""):
             args = cli.app_args("safe", [], True, "")
             self.assertIn("MCP_REQUIRE_TOKEN=1", args)
+
+    def test_header_only_is_passed_only_with_a_token(self) -> None:
+        with patch.object(podman, "secret_get", return_value=""):
+            on = cli.app_args("safe", [], True, "", header_only=True)
+            off = cli.app_args("safe", [], True, "", header_only=False)
+            private = cli.app_args("safe", [], False, "", header_only=True)
+        self.assertIn("MCP_TOKEN_HEADER_ONLY=1", on)
+        self.assertNotIn("MCP_TOKEN_HEADER_ONLY=1", off)
+        self.assertNotIn("MCP_TOKEN_HEADER_ONLY=1", private)
+
+    def test_restart_keeps_the_saved_token_form(self) -> None:
+        for saved in (True, False):
+            with (
+                self.subTest(saved=saved),
+                patch.object(
+                    cli,
+                    "read_meta",
+                    return_value={"public": True, "header_only": saved, "image": "i"},
+                ),
+                patch.object(cli, "app_args", return_value=()) as app_args,
+                patch.object(podman, "run"),
+                patch.object(podman, "secret_get", return_value=""),
+            ):
+                cli.restart_app("safe")
+                self.assertEqual(app_args.call_args.args[-1], saved)
+
+    def test_claude_ai_instructions_follow_the_token_form(self) -> None:
+        url = "https://mcp-safe.tail1234.ts.net/mcp"
+        for header_only, shown, hidden in (
+            (True, "refuses the token in the URL", "token-in-URL"),
+            (False, "--header-only", "refuses the token in the URL"),
+        ):
+            with (
+                self.subTest(header_only=header_only),
+                patch.object(cli, "funnel_active", return_value=True),
+                patch.object(probe, "resolves_publicly", return_value=True),
+                patch.object(cli.console, "print") as printed,
+            ):
+                cli.show_endpoint(
+                    "safe", url, url, "t" * 43, True, "ts", "", header_only
+                )
+            output = " ".join(str(c.args[0]) for c in printed.call_args_list)
+            self.assertIn(shown, output)
+            self.assertNotIn(hidden, output)
+            self.assertIn("Authorization", output)
+            self.assertNotIn("t" * 43, output)
+
+    def test_users_cannot_set_the_header_only_switch(self) -> None:
+        with self.assertRaises(typer.Exit):
+            cli.validate_env("MCP_TOKEN_HEADER_ONLY")
 
     def test_every_server_is_served_through_the_gateway(self) -> None:
         # The bridge port is reachable from the tailnet, so no route may skip the gateway.
