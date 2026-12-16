@@ -4,14 +4,13 @@
 // Registration (RFC 7591), PKCE S256, resource indicators (RFC 8707) and `iss`
 // in the authorization response (RFC 9207).
 //
-// The gateway issues its own tokens. Who the user is comes from an upstream
-// provider (MCP_OAUTH_PROVIDER):
-//   oidc   - any OpenID Connect provider: Google, Pocket ID, Authentik, Keycloak...
-//   github - a GitHub OAuth app
-//   local  - no provider: the sign-in page asks for the server's secret
-// oidc and github admit only identities in MCP_OAUTH_ALLOW (emails, GitHub
-// logins, or sub:<subject>). Upstream tokens are dropped after the identity
-// check and never reach the MCP process.
+// The gateway issues its own tokens. Who the user is comes from tsidp, the
+// Tailscale OpenID Connect provider on your tailnet (MCP_OAUTH_ISSUER). tsidp
+// identifies the browser by its tailnet node, so signing in needs a device on
+// the tailnet even though MCP clients reach this server over Funnel. Only
+// identities in MCP_OAUTH_ALLOW (Tailscale login names, or sub:<user ID>) get
+// in. Upstream tokens are dropped after the identity check and never reach the
+// MCP process.
 "use strict";
 
 const crypto = require("node:crypto");
@@ -54,37 +53,33 @@ class OAuthError extends Error {
 
 // --- configuration -----------------------------------------------------------
 
+// tsidp's issuer is its tailnet HTTPS origin, with no path.
+const TSIDP_ISSUER = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$/;
+
 function loadConfig(env) {
-  const provider = env.MCP_OAUTH_PROVIDER || "";
-  if (!["oidc", "github", "local"].includes(provider)) {
-    throw new Error("MCP_OAUTH_PROVIDER must be oidc, github or local");
-  }
   const allow = (env.MCP_OAUTH_ALLOW || "")
     .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   const config = {
-    provider,
     allow,
     clientId: env.MCP_OAUTH_CLIENT_ID || "",
     clientSecret: env.MCP_OAUTH_CLIENT_SECRET || "",
     issuer: (env.MCP_OAUTH_ISSUER || "").replace(/\/+$/, ""),
-    localSecret: env.MCP_TOKEN || "",
     // Hosts the gateway answers for. Tailscale serve forwards only its own
     // certificate name, but the gateway port is reachable from the tailnet
     // too, so a Host header is trusted only when it matches this suffix.
     hostSuffix: (env.MCP_OAUTH_HOST_SUFFIX || ".ts.net").toLowerCase(),
     statePath: env.MCP_OAUTH_STATE || "",
   };
-  if (provider === "local") {
-    if (config.localSecret.length < 32) throw new Error("local sign-in needs MCP_TOKEN");
-  } else {
-    // An empty allowlist would admit every account the provider knows.
-    if (!allow.length) throw new Error("MCP_OAUTH_ALLOW is required for oidc and github");
-    if (!config.clientId || !config.clientSecret) {
-      throw new Error("MCP_OAUTH_CLIENT_ID and MCP_OAUTH_CLIENT_SECRET are required");
-    }
+  // The email claim is trusted without email_verified, which tsidp does not
+  // send, because tsidp takes it from the Tailscale login. That trust is only
+  // safe for tsidp, so no other issuer is accepted.
+  if (!TSIDP_ISSUER.test(config.issuer)) {
+    throw new Error("MCP_OAUTH_ISSUER must be your tsidp URL, https://<name>.<tailnet>.ts.net");
   }
-  if (provider === "oidc" && !/^https:\/\/[^/?#]+(\/[^?#]*)?$/.test(config.issuer)) {
-    throw new Error("MCP_OAUTH_ISSUER must be an https URL");
+  // An empty allowlist would admit everyone on the tailnet.
+  if (!allow.length) throw new Error("MCP_OAUTH_ALLOW is required");
+  if (!config.clientId || !config.clientSecret) {
+    throw new Error("MCP_OAUTH_CLIENT_ID and MCP_OAUTH_CLIENT_SECRET are required");
   }
   if (!/^\.[a-z0-9.-]+$/.test(config.hostSuffix)) throw new Error("invalid MCP_OAUTH_HOST_SUFFIX");
   return config;
@@ -262,7 +257,6 @@ function createOAuth(env, deps = {}) {
   const codes = new Map(); // hash -> grant
   const pending = new Map(); // id -> authorization request
   const cimdCache = new Map(); // url -> { client, until }
-  const failures = []; // local sign-in failures, for rate limiting
   let discovery = null;
 
   const seconds = () => Math.floor(now() / 1000);
@@ -292,7 +286,6 @@ function createOAuth(env, deps = {}) {
     for (const [key, value] of codes) if (value.until < t) codes.delete(key);
     const s = seconds();
     for (const [key, value] of access) if (value.exp < s) access.delete(key);
-    while (failures.length && failures[0] < t - 10 * 60 * 1000) failures.shift();
   }
 
   async function resolveClient(clientId) {
@@ -412,7 +405,7 @@ function createOAuth(env, deps = {}) {
     const id = random();
     const csrf = random();
     pending.set(id, { ...request, client_name: client.client_name, code_challenge: challengeValue,
-      resource: resource.replace(/\/$/, ""), csrf, origin, attempts: 0, until: now() + PENDING_TTL_MS });
+      resource: resource.replace(/\/$/, ""), csrf, origin, until: now() + PENDING_TTL_MS });
     consentPage(res, id, csrf, client, redirectUri, origin);
   }
 
@@ -423,16 +416,12 @@ function createOAuth(env, deps = {}) {
     try { target = new URL(redirectUri); } catch { target = { protocol: "", host: redirectUri }; }
     const where = target.host ? `${target.protocol}//${target.host}` : target.protocol;
     const name = client.client_name || client.client_id;
-    const secretField = config.provider === "local"
-      ? `<p><label>Server password<br><input type="password" name="secret" autocomplete="current-password" required autofocus></label></p>` : "";
-    const button = config.provider === "local" ? "Allow" :
-      config.provider === "github" ? "Continue to GitHub" : "Continue to sign in";
     page(res, message ? 401 : 200, "Allow access to this MCP server?",
       `<p><strong>${escapeHtml(name)}</strong> wants to use the MCP server at <code>${escapeHtml(origin)}</code>.</p>` +
       `<p>After you allow it, you will be sent back to <code>${escapeHtml(where)}</code>. Continue only if you started this from that application.</p>` +
       (message ? `<p><strong>${escapeHtml(message)}</strong></p>` : "") +
       `<form method="post" action="/authorize"><input type="hidden" name="request" value="${escapeHtml(id)}">` +
-      `${secretField}<button type="submit">${button}</button></form>`,
+      `<button type="submit">Continue to sign in with Tailscale</button></form>`,
       { "Set-Cookie": `mcps_oauth=${csrf}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600` });
   }
 
@@ -448,38 +437,15 @@ function createOAuth(env, deps = {}) {
       page(res, 403, "Sign-in blocked", "<p>This sign-in did not start in this browser. Start again from the application.</p>");
       return;
     }
-    if (config.provider === "local") {
-      prune();
-      if (failures.length >= 20 || request.attempts >= 5) {
-        pending.delete(id);
-        page(res, 429, "Too many attempts", "<p>Wait a few minutes, then start again from the application.</p>");
-        return;
-      }
-      if (!constantEquals(form.get("secret") || "", config.localSecret)) {
-        request.attempts += 1;
-        failures.push(now());
-        console.log("[mcps] oauth: wrong server password");
-        consentPage(res, id, request.csrf, { client_name: request.client_name, client_id: request.client_id },
-          request.redirect_uri, origin, "That password is not right.");
-        return;
-      }
-      return complete(res, id, { sub: "local", identities: [] });
-    }
     // Upstream sign-in, with its own PKCE and nonce, bound to this request.
     request.upstream_verifier = random();
     request.nonce = random();
     const callback = `${origin}/oauth/callback`;
-    let target;
-    if (config.provider === "github") {
-      target = new URL("https://github.com/login/oauth/authorize");
-      target.searchParams.set("allow_signup", "false");
-    } else {
-      const meta = await oidcDiscovery();
-      target = new URL(meta.authorization_endpoint);
-      target.searchParams.set("response_type", "code");
-      target.searchParams.set("scope", "openid email");
-      target.searchParams.set("nonce", request.nonce);
-    }
+    const meta = await oidcDiscovery();
+    const target = new URL(meta.authorization_endpoint);
+    target.searchParams.set("response_type", "code");
+    target.searchParams.set("scope", "openid email");
+    target.searchParams.set("nonce", request.nonce);
     target.searchParams.set("client_id", config.clientId);
     target.searchParams.set("redirect_uri", callback);
     target.searchParams.set("state", id);
@@ -502,19 +468,6 @@ function createOAuth(env, deps = {}) {
   }
 
   async function upstreamIdentities(code, request, callback) {
-    if (config.provider === "github") {
-      const token = await postForm(fetchImpl, "https://github.com/login/oauth/access_token", {
-        client_id: config.clientId, client_secret: config.clientSecret, code,
-        redirect_uri: callback, code_verifier: request.upstream_verifier,
-      });
-      const response = await fetchImpl("https://api.github.com/user", {
-        redirect: "error", signal: AbortSignal.timeout(10000),
-        headers: { authorization: `Bearer ${token.access_token}`, accept: "application/vnd.github+json", "user-agent": "mcps-gateway" },
-      });
-      const user = await response.json();
-      if (!response.ok || typeof user.login !== "string") throw new OAuthError("access_denied", "GitHub did not return a user");
-      return { sub: `github:${user.login.toLowerCase()}`, identities: [user.login] };
-    }
     const meta = await oidcDiscovery();
     const token = await postForm(fetchImpl, meta.token_endpoint, {
       grant_type: "authorization_code", code, redirect_uri: callback,
@@ -530,7 +483,8 @@ function createOAuth(env, deps = {}) {
       throw new OAuthError("access_denied", "the ID token did not validate");
     }
     const identities = [`sub:${claims.sub}`];
-    if (typeof claims.email === "string" && claims.email_verified === true) identities.push(claims.email);
+    // tsidp sends the Tailscale login as email, with no email_verified claim.
+    if (typeof claims.email === "string" && claims.email_verified !== false) identities.push(claims.email);
     return { sub: `oidc:${claims.sub}`, identities };
   }
 
@@ -597,9 +551,7 @@ function createOAuth(env, deps = {}) {
   // The allowlist is checked again on every use, so removing someone (and
   // restarting the gateway with the new list) ends their access at once.
   function stillAllowed(grant) {
-    if (config.provider === "local") return grant.sub === "local";
-    const prefix = config.provider === "github" ? "github:" : "oidc:";
-    return grant.sub.startsWith(prefix) && allowed(grant.identities || []);
+    return grant.sub.startsWith("oidc:") && allowed(grant.identities || []);
   }
 
   async function token(req, res, origin) {

@@ -10,7 +10,6 @@ const { createOAuth, isPublicAddress, redirectAllowed, validRedirectUri } = requ
 const HOST = 'mcp-time.tail1234.ts.net';
 const ORIGIN = `https://${HOST}`;
 const RESOURCE = `${ORIGIN}/mcp`;
-const SECRET = 's'.repeat(43);
 const CLAUDE_CB = 'https://claude.ai/api/mcp/auth_callback';
 const CIMD_URL = 'https://claude.ai/oauth/mcp-client-metadata';
 
@@ -39,8 +38,35 @@ const pkce = () => {
 const cookieOf = (res) => /mcps_oauth=([^;]+)/.exec(res.headers['Set-Cookie'])[1];
 const hidden = (res) => /name="request" value="([^"]+)"/.exec(res.body)[1];
 
-function local(extra = {}, deps = {}) {
-  return createOAuth({ MCP_OAUTH_PROVIDER: 'local', MCP_TOKEN: SECRET, ...extra }, deps);
+// A fake tsidp: discovery, then a token endpoint that returns an ID token
+// carrying what tsidp puts in it (no email_verified claim).
+const ISSUER = 'https://idp.tail1234.ts.net';
+
+function tsidpProvider({ email = 'me@example.com', verified, nonceOverride = null, extra = {} } = {}) {
+  const state = {};
+  const fetch = async (url, init = {}) => {
+    if (url === `${ISSUER}/.well-known/openid-configuration`) {
+      return { ok: true, json: async () => ({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/authorize`, token_endpoint: `${ISSUER}/token` }) };
+    }
+    if (url === `${ISSUER}/token`) {
+      state.tokenRequest = new URLSearchParams(init.body);
+      const claims = { iss: ISSUER, aud: 'client-1', sub: '1234567890', exp: Math.floor(Date.now() / 1000) + 300,
+        nonce: nonceOverride || state.nonce, email, ...extra };
+      if (verified !== undefined) claims.email_verified = verified;
+      const idToken = ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'sig'].join('.');
+      return { ok: true, json: async () => ({ access_token: 'upstream', id_token: idToken }) };
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  return { state, fetch };
+}
+
+const TSIDP_ENV = { MCP_OAUTH_ISSUER: ISSUER, MCP_OAUTH_CLIENT_ID: 'client-1', MCP_OAUTH_CLIENT_SECRET: 'secret-1' };
+
+function tsidp({ allow = 'me@example.com', provider = tsidpProvider(), env = {}, deps = {} } = {}) {
+  const oauth = createOAuth({ ...TSIDP_ENV, MCP_OAUTH_ALLOW: allow, ...env }, { fetch: provider.fetch, ...deps });
+  oauth.provider = provider;
+  return oauth;
 }
 
 async function register(oauth, uris = [CLAUDE_CB]) {
@@ -55,16 +81,30 @@ async function startAuthorize(oauth, clientId, challenge, extra = {}) {
   return call(oauth, 'GET', `/authorize?${q}`);
 }
 
-// Runs the local sign-in through to a token response.
+// Consent, then the round trip through tsidp, up to the redirect back to the client.
+async function upstreamSignIn(oauth, clientId, challenge) {
+  const consent = await startAuthorize(oauth, clientId, challenge);
+  assert.equal(consent.status, 200, consent.body);
+  const csrf = cookieOf(consent);
+  const go = await call(oauth, 'POST', '/authorize', {
+    ...form({ request: hidden(consent) }),
+    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mcps_oauth=${csrf}` },
+  });
+  assert.equal(go.status, 302, go.body);
+  const upstream = new URL(go.headers.Location);
+  assert.equal(upstream.origin + upstream.pathname, `${ISSUER}/authorize`);
+  assert.equal(upstream.searchParams.get('redirect_uri'), `${ORIGIN}/oauth/callback`);
+  assert.equal(upstream.searchParams.get('code_challenge_method'), 'S256');
+  oauth.provider.state.nonce = upstream.searchParams.get('nonce');
+  return call(oauth, 'GET', `/oauth/callback?code=up-code&state=${upstream.searchParams.get('state')}`,
+    { headers: { cookie: `mcps_oauth=${csrf}` } });
+}
+
+// Runs the whole sign-in through to a token response.
 async function signIn(oauth, clientId = null) {
   clientId = clientId || await register(oauth);
   const { verifier, challenge } = pkce();
-  const consent = await startAuthorize(oauth, clientId, challenge);
-  assert.equal(consent.status, 200, consent.body);
-  const done = await call(oauth, 'POST', '/authorize', {
-    ...form({ request: hidden(consent), secret: SECRET }),
-    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mcps_oauth=${cookieOf(consent)}` },
-  });
+  const done = await upstreamSignIn(oauth, clientId, challenge);
   assert.equal(done.status, 302, done.body);
   const back = new URL(done.headers.Location);
   assert.equal(back.origin + back.pathname, CLAUDE_CB);
@@ -83,7 +123,7 @@ function mcpAllowed(oauth, accessToken, host = HOST) {
 }
 
 test('metadata advertises what Claude and ChatGPT need to pick CIMD and PKCE', async () => {
-  const oauth = local();
+  const oauth = tsidp();
   const prm = (await call(oauth, 'GET', '/.well-known/oauth-protected-resource/mcp')).json();
   assert.equal(prm.resource, RESOURCE);
   assert.deepEqual(prm.authorization_servers, [ORIGIN]);
@@ -96,31 +136,34 @@ test('metadata advertises what Claude and ChatGPT need to pick CIMD and PKCE', a
 });
 
 test('an MCP request without a token gets a 401 that points at the metadata', () => {
-  const { ok, res } = mcpAllowed(local(), null);
+  const { ok, res } = mcpAllowed(tsidp(), null);
   assert.equal(ok, false);
   assert.equal(res.status, 401);
   assert.match(res.headers['WWW-Authenticate'], /resource_metadata="https:\/\/mcp-time\.tail1234\.ts\.net\/\.well-known\/oauth-protected-resource\/mcp"/);
 });
 
 test('hosts outside the tailnet suffix are refused', async () => {
-  const oauth = local();
+  const oauth = tsidp();
   const res = await call(oauth, 'GET', '/.well-known/oauth-authorization-server', { headers: { host: 'evil.example.com' } });
   assert.equal(res.status, 400);
   assert.equal(mcpAllowed(oauth, 'x', 'evil.example.com').ok, false);
 });
 
-test('local sign-in issues tokens that open MCP, bound to this server', async () => {
-  const oauth = local();
+
+test('tsidp sign-in issues tokens that open MCP, bound to this server', async () => {
+  const oauth = tsidp();
   const { tokens } = await signIn(oauth);
   assert.equal(tokens.token_type, 'Bearer');
+  assert.equal(oauth.provider.state.tokenRequest.get('client_secret'), 'secret-1');
+  assert.ok(oauth.provider.state.tokenRequest.get('code_verifier'));
   assert.equal(mcpAllowed(oauth, tokens.access_token).ok, true);
   assert.equal(mcpAllowed(oauth, tokens.access_token, 'mcp-other.tail1234.ts.net').ok, false);
   assert.equal(mcpAllowed(oauth, 'forged').res.status, 401);
-  assert.equal(mcpAllowed(oauth, SECRET).ok, false, 'the server secret is not a bearer token');
+  assert.equal(mcpAllowed(oauth, 'up-code').ok, false, 'the upstream code is not a bearer token');
 });
 
 test('codes are single use and need the right PKCE verifier', async () => {
-  const oauth = local();
+  const oauth = tsidp();
   const { clientId, code, verifier } = await signIn(oauth);
   const again = await call(oauth, 'POST', '/token', form({ grant_type: 'authorization_code', code, client_id: clientId,
     redirect_uri: CLAUDE_CB, code_verifier: verifier }));
@@ -128,45 +171,28 @@ test('codes are single use and need the right PKCE verifier', async () => {
   assert.equal(again.json().error, 'invalid_grant');
 });
 
+
 test('a wrong PKCE verifier is refused', async () => {
-  const oauth = local();
+  const oauth = tsidp();
   const clientId = await register(oauth);
-  const { challenge } = pkce();
-  const consent = await startAuthorize(oauth, clientId, challenge);
-  const done = await call(oauth, 'POST', '/authorize', {
-    ...form({ request: hidden(consent), secret: SECRET }),
-    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mcps_oauth=${cookieOf(consent)}` },
-  });
+  const done = await upstreamSignIn(oauth, clientId, pkce().challenge);
   const code = new URL(done.headers.Location).searchParams.get('code');
   const res = await call(oauth, 'POST', '/token', form({ grant_type: 'authorization_code', code, client_id: clientId,
     redirect_uri: CLAUDE_CB, code_verifier: pkce().verifier }));
   assert.equal(res.json().error, 'invalid_grant');
 });
 
-test('wrong passwords are limited and a missing CSRF cookie blocks sign-in', async () => {
-  const oauth = local();
+test('a sign-in that did not start in this browser is blocked', async () => {
+  const oauth = tsidp();
   const clientId = await register(oauth);
   const consent = await startAuthorize(oauth, clientId, pkce().challenge);
-  const id = hidden(consent);
-  const csrf = cookieOf(consent);
-  const noCookie = await call(oauth, 'POST', '/authorize', form({ request: id, secret: SECRET }));
+  const noCookie = await call(oauth, 'POST', '/authorize', form({ request: hidden(consent) }));
   assert.equal(noCookie.status, 403);
-  for (let i = 0; i < 5; i += 1) {
-    const wrong = await call(oauth, 'POST', '/authorize', {
-      ...form({ request: id, secret: 'nope' }),
-      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mcps_oauth=${csrf}` },
-    });
-    assert.equal(wrong.status, 401);
-  }
-  const locked = await call(oauth, 'POST', '/authorize', {
-    ...form({ request: id, secret: SECRET }),
-    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mcps_oauth=${csrf}` },
-  });
-  assert.equal(locked.status, 429);
+  assert.equal(noCookie.headers.Location, undefined);
 });
 
 test('refresh tokens rotate, and a reused one ends the whole family', async () => {
-  const oauth = local();
+  const oauth = tsidp();
   const { clientId, tokens } = await signIn(oauth);
   const first = await call(oauth, 'POST', '/token', form({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId }));
   assert.equal(first.status, 200);
@@ -179,7 +205,7 @@ test('refresh tokens rotate, and a reused one ends the whole family', async () =
 });
 
 test('unregistered redirects and missing PKCE never get a code', async () => {
-  const oauth = local();
+  const oauth = tsidp();
   const clientId = await register(oauth);
   const bad = await startAuthorize(oauth, clientId, pkce().challenge, { redirect_uri: 'https://evil.example/cb' });
   assert.equal(bad.status, 400);
@@ -191,7 +217,7 @@ test('unregistered redirects and missing PKCE never get a code', async () => {
 });
 
 test('registration refuses dangerous redirect URIs', async () => {
-  const oauth = local();
+  const oauth = tsidp();
   for (const uri of ['http://evil.example/cb', 'javascript:alert(1)', 'https://a.example/cb#frag', 'not a url']) {
     const res = await call(oauth, 'POST', '/register', json({ redirect_uris: [uri] }));
     assert.equal(res.status, 400, uri);
@@ -208,15 +234,16 @@ test('loopback redirects match on any port, as Claude Code needs', () => {
 
 test('client ID metadata documents are fetched once and validated', async () => {
   let fetches = 0;
+  const provider = tsidpProvider();
   const deps = {
     lookup: async () => [{ address: '160.79.104.10' }],
-    fetch: async (url) => {
+    fetch: async (url, init) => {
+      if (url !== CIMD_URL) return provider.fetch(url, init);
       fetches += 1;
-      assert.equal(url, CIMD_URL);
       return { ok: true, text: async () => JSON.stringify({ client_id: CIMD_URL, client_name: 'Claude', redirect_uris: [CLAUDE_CB], token_endpoint_auth_method: 'none' }) };
     },
   };
-  const oauth = local({}, deps);
+  const oauth = tsidp({ provider, deps });
   const { tokens } = await signIn(oauth, CIMD_URL);
   assert.ok(tokens.access_token);
   await startAuthorize(oauth, CIMD_URL, pkce().challenge);
@@ -226,7 +253,7 @@ test('client ID metadata documents are fetched once and validated', async () => 
 test('client ID URLs that resolve to private or tailnet addresses are not fetched', async () => {
   for (const address of ['127.0.0.1', '10.1.2.3', '100.101.102.103', '169.254.169.254', '::1', 'fd7a:115c:a1e0::1']) {
     let fetched = false;
-    const oauth = local({}, { lookup: async () => [{ address }], fetch: async () => { fetched = true; } });
+    const oauth = tsidp({ deps: { lookup: async () => [{ address }], fetch: async () => { fetched = true; } } });
     const res = await startAuthorize(oauth, CIMD_URL, pkce().challenge);
     assert.equal(res.status, 400, address);
     assert.equal(fetched, false, address);
@@ -234,79 +261,38 @@ test('client ID URLs that resolve to private or tailnet addresses are not fetche
   assert.ok(isPublicAddress('160.79.104.10'));
 });
 
-test('oidc and github refuse to start without an allowlist or client', () => {
-  assert.throws(() => createOAuth({ MCP_OAUTH_PROVIDER: 'github', MCP_OAUTH_CLIENT_ID: 'a', MCP_OAUTH_CLIENT_SECRET: 'b' }));
-  assert.throws(() => createOAuth({ MCP_OAUTH_PROVIDER: 'oidc', MCP_OAUTH_ALLOW: 'a@b.c', MCP_OAUTH_ISSUER: 'https://idp.example' }));
-  assert.throws(() => createOAuth({ MCP_OAUTH_PROVIDER: 'local', MCP_TOKEN: '' }));
-  assert.throws(() => createOAuth({ MCP_OAUTH_PROVIDER: 'nope' }));
+
+test('sign-in needs a tsidp issuer on the tailnet, a client and an allowlist', () => {
+  assert.ok(tsidp().config, 'a tsidp issuer, client and allowlist are enough');
+  assert.throws(() => tsidp({ allow: '' }), /MCP_OAUTH_ALLOW/);
+  assert.throws(() => tsidp({ env: { MCP_OAUTH_CLIENT_SECRET: '' } }), /CLIENT_SECRET/);
+  for (const issuer of ['https://accounts.google.com', 'http://idp.tail1234.ts.net', 'https://idp.tail1234.ts.net/x?y', '']) {
+    assert.throws(() => tsidp({ env: { MCP_OAUTH_ISSUER: issuer } }), /MCP_OAUTH_ISSUER/, issuer);
+  }
 });
 
-// --- upstream providers -------------------------------------------------------
-
-const ISSUER = 'https://accounts.example.com';
-
-function oidcProvider({ email = 'me@example.com', verified = true, nonceOverride = null } = {}) {
-  const state = {};
-  const fetch = async (url, init = {}) => {
-    if (url === `${ISSUER}/.well-known/openid-configuration`) {
-      return { ok: true, json: async () => ({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/auth`, token_endpoint: `${ISSUER}/token` }) };
-    }
-    if (url === `${ISSUER}/token`) {
-      const body = new URLSearchParams(init.body);
-      state.tokenRequest = body;
-      const claims = { iss: ISSUER, aud: 'client-1', sub: 'u-42', exp: Math.floor(Date.now() / 1000) + 300,
-        nonce: nonceOverride || state.nonce, email, email_verified: verified };
-      const idToken = ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'sig'].join('.');
-      return { ok: true, json: async () => ({ access_token: 'upstream', id_token: idToken }) };
-    }
-    throw new Error(`unexpected fetch ${url}`);
-  };
-  return { state, fetch };
-}
-
-async function oidcSignIn(oauth, provider) {
-  const clientId = await register(oauth);
-  const { verifier, challenge } = pkce();
-  const consent = await startAuthorize(oauth, clientId, challenge);
-  const csrf = cookieOf(consent);
-  const go = await call(oauth, 'POST', '/authorize', {
-    ...form({ request: hidden(consent) }),
-    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mcps_oauth=${csrf}` },
-  });
-  assert.equal(go.status, 302, go.body);
-  const upstream = new URL(go.headers.Location);
-  assert.equal(upstream.origin + upstream.pathname, `${ISSUER}/auth`);
-  assert.equal(upstream.searchParams.get('redirect_uri'), `${ORIGIN}/oauth/callback`);
-  assert.equal(upstream.searchParams.get('code_challenge_method'), 'S256');
-  provider.state.nonce = upstream.searchParams.get('nonce');
-  const back = await call(oauth, 'GET', `/oauth/callback?code=up-code&state=${upstream.searchParams.get('state')}`,
-    { headers: { cookie: `mcps_oauth=${csrf}` } });
-  return { back, clientId, verifier };
-}
-
-function oidc(provider, allow = 'me@example.com') {
-  return createOAuth({ MCP_OAUTH_PROVIDER: 'oidc', MCP_OAUTH_ISSUER: ISSUER, MCP_OAUTH_CLIENT_ID: 'client-1',
-    MCP_OAUTH_CLIENT_SECRET: 'secret-1', MCP_OAUTH_ALLOW: allow }, { fetch: provider.fetch });
-}
-
-test('OIDC sign-in admits an allowlisted verified email', async () => {
-  const provider = oidcProvider();
-  const oauth = oidc(provider);
-  const { back, clientId, verifier } = await oidcSignIn(oauth, provider);
-  assert.equal(back.status, 302, back.body);
-  assert.equal(provider.state.tokenRequest.get('client_secret'), 'secret-1');
-  assert.ok(provider.state.tokenRequest.get('code_verifier'));
-  const code = new URL(back.headers.Location).searchParams.get('code');
-  const token = await call(oauth, 'POST', '/token', form({ grant_type: 'authorization_code', code, client_id: clientId,
-    redirect_uri: CLAUDE_CB, code_verifier: verifier }));
-  assert.equal(mcpAllowed(oauth, token.json().access_token).ok, true);
+test('the GitHub provider and password sign-in are gone', () => {
+  assert.throws(() => createOAuth({ MCP_OAUTH_PROVIDER: 'local', MCP_TOKEN: 's'.repeat(43) }), /MCP_OAUTH_ISSUER/);
+  assert.throws(() => createOAuth({ MCP_OAUTH_PROVIDER: 'github', MCP_OAUTH_CLIENT_ID: 'a', MCP_OAUTH_CLIENT_SECRET: 'b',
+    MCP_OAUTH_ALLOW: 'me' }), /MCP_OAUTH_ISSUER/);
 });
 
-test('OIDC sign-in refuses other accounts, unverified emails and a wrong nonce', async () => {
-  for (const [options, allow] of [[{ email: 'stranger@example.com' }, 'me@example.com'],
-    [{ verified: false }, 'me@example.com'], [{ nonceOverride: 'forged' }, 'me@example.com']]) {
-    const provider = oidcProvider(options);
-    const { back } = await oidcSignIn(oidc(provider, allow), provider);
+test("tsidp's email counts without an email_verified claim", async () => {
+  const oauth = tsidp();
+  const { tokens } = await signIn(oauth);
+  assert.equal(mcpAllowed(oauth, tokens.access_token).ok, true);
+});
+
+test('the numeric tsidp user ID can be allowlisted instead of the email', async () => {
+  const oauth = tsidp({ allow: 'sub:1234567890', provider: tsidpProvider({ email: 'other@example.com' }) });
+  const { tokens } = await signIn(oauth);
+  assert.equal(mcpAllowed(oauth, tokens.access_token).ok, true);
+});
+
+test('sign-in refuses other accounts, an email marked unverified and a wrong nonce', async () => {
+  for (const options of [{ email: 'stranger@example.com' }, { verified: false }, { nonceOverride: 'forged' }]) {
+    const oauth = tsidp({ provider: tsidpProvider(options) });
+    const back = await upstreamSignIn(oauth, await register(oauth), pkce().challenge);
     assert.ok(back.status === 403 || new URL(back.headers.Location).searchParams.get('error') === 'access_denied', JSON.stringify(options));
     assert.ok(!back.headers.Location || !new URL(back.headers.Location).searchParams.get('code'));
   }
@@ -315,38 +301,15 @@ test('OIDC sign-in refuses other accounts, unverified emails and a wrong nonce',
 test('removing someone from the allowlist ends their tokens', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcps-oauth-'));
   const statePath = path.join(dir, 'state.json');
-  const provider = oidcProvider();
-  const env = { MCP_OAUTH_PROVIDER: 'oidc', MCP_OAUTH_ISSUER: ISSUER, MCP_OAUTH_CLIENT_ID: 'client-1',
-    MCP_OAUTH_CLIENT_SECRET: 'secret-1', MCP_OAUTH_STATE: statePath };
-  const oauth = createOAuth({ ...env, MCP_OAUTH_ALLOW: 'me@example.com' }, { fetch: provider.fetch });
-  const { back, clientId, verifier } = await oidcSignIn(oauth, provider);
-  const code = new URL(back.headers.Location).searchParams.get('code');
-  const tokens = (await call(oauth, 'POST', '/token', form({ grant_type: 'authorization_code', code, client_id: clientId,
-    redirect_uri: CLAUDE_CB, code_verifier: verifier }))).json();
+  const provider = tsidpProvider();
+  const oauth = tsidp({ provider, env: { MCP_OAUTH_STATE: statePath } });
+  const { clientId, tokens } = await signIn(oauth);
   assert.ok(!fs.readFileSync(statePath, 'utf8').includes(tokens.refresh_token), 'refresh tokens are stored hashed');
   // The gateway restarts with a new list: the client and refresh token survive, access does not.
-  const restarted = createOAuth({ ...env, MCP_OAUTH_ALLOW: 'someone-else@example.com' }, { fetch: provider.fetch });
+  const restarted = tsidp({ provider, allow: 'someone-else@example.com', env: { MCP_OAUTH_STATE: statePath } });
   const refresh = await call(restarted, 'POST', '/token', form({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId }));
   assert.equal(refresh.json().error, 'invalid_grant');
-  const kept = createOAuth({ ...env, MCP_OAUTH_ALLOW: 'me@example.com' }, { fetch: provider.fetch });
+  const kept = tsidp({ provider, env: { MCP_OAUTH_STATE: statePath } });
   assert.equal((await call(kept, 'POST', '/token', form({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId }))).status, 400,
     'the refresh token was already withdrawn');
-});
-
-test('GitHub sign-in admits an allowlisted login', async () => {
-  const fetch = async (url) => {
-    if (url === 'https://github.com/login/oauth/access_token') return { ok: true, json: async () => ({ access_token: 'gho_x' }) };
-    if (url === 'https://api.github.com/user') return { ok: true, json: async () => ({ login: 'Freddy-Jay' }) };
-    throw new Error(url);
-  };
-  const oauth = createOAuth({ MCP_OAUTH_PROVIDER: 'github', MCP_OAUTH_CLIENT_ID: 'gh-1', MCP_OAUTH_CLIENT_SECRET: 'gh-s', MCP_OAUTH_ALLOW: 'freddy-jay' }, { fetch });
-  const clientId = await register(oauth);
-  const consent = await startAuthorize(oauth, clientId, pkce().challenge);
-  const csrf = cookieOf(consent);
-  const go = await call(oauth, 'POST', '/authorize', { ...form({ request: hidden(consent) }),
-    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mcps_oauth=${csrf}` } });
-  const upstream = new URL(go.headers.Location);
-  assert.equal(upstream.host, 'github.com');
-  const back = await call(oauth, 'GET', `/oauth/callback?code=c&state=${upstream.searchParams.get('state')}`, { headers: { cookie: `mcps_oauth=${csrf}` } });
-  assert.ok(new URL(back.headers.Location).searchParams.get('code'));
 });

@@ -7,4 +7,4 @@ check:
 	$(PYTHON) -m ruff format --check $(CHECKED_PYTHON)
 	$(PYTHON) -m mypy
 	$(PYTHON) -m pytest -q
-	node --test tests/gateway.test.js
+	node --test tests/gateway.test.js tests/oauth.test.js

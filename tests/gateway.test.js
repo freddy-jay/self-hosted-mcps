@@ -12,7 +12,7 @@ function gateway(env = {}) {
   const http = {
     createServer(handler) {
       state.handler = handler;
-      return { listen(port, host) { state.host = host; } };
+      return { listen(port, host, ready) { state.host = host; if (ready) ready(); } };
     },
     request(options) {
       state.forwarded.push(options);
@@ -38,7 +38,7 @@ function gateway(env = {}) {
   };
   vm.runInNewContext(fs.readFileSync('src/mcps/runtime/gateway.js', 'utf8'), context);
   state.request = (url, headers = {}) => {
-    const res = Object.assign(new EventEmitter(), { status: 0, writeHead(status) { this.status = status; }, end() {} });
+    const res = Object.assign(new EventEmitter(), { status: 0, headers: {}, writeHead(status, headers = {}) { this.status = status; this.headers = headers; }, end() {} });
     state.response = res;
     state.handler({ url, method: 'POST', headers,
       socket: { remoteAddress: '127.0.0.1', destroy() { state.socketDestroyed = true; } }, pipe() {}, on() {} }, res);
@@ -141,4 +141,36 @@ test('an unsafe bridge path is refused at startup', () => {
   for (const bad of ['short', 'x'.repeat(40) + '/../', 'x'.repeat(40) + '?q']) {
     assert.throws(() => gateway({ MCP_BRIDGE_PATH: bad }), undefined, bad);
   }
+});
+
+// --- OAuth mode (sign-in through tsidp) -----------------------------------------
+
+const OAUTH_ENV = {
+  MCP_AUTH: 'oauth',
+  MCP_OAUTH_ISSUER: 'https://idp.tail1234.ts.net',
+  MCP_OAUTH_CLIENT_ID: 'client-1',
+  MCP_OAUTH_CLIENT_SECRET: 'secret-1',
+  MCP_OAUTH_ALLOW: 'me@example.com',
+};
+const HOSTED = { host: 'mcp-time.tail1234.ts.net' };
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test('with OAuth on, the old bearer token no longer opens MCP', async () => {
+  const g = gateway(OAUTH_ENV);
+  g.request('/mcp', { ...HOSTED, authorization: 'Bearer test-token' });
+  await settle();
+  assert.equal(g.response.status, 401);
+  assert.match(g.response.headers['WWW-Authenticate'], /resource_metadata=/);
+  g.request('/mcp/test-token', HOSTED);
+  await settle();
+  assert.equal(g.response.status, 401);
+  assert.equal(g.forwarded.length, 0);
+});
+test('OAuth settings never reach the MCP process', () => {
+  const env = gateway(OAUTH_ENV).child.opts.env;
+  for (const key of Object.keys(OAUTH_ENV)) assert.equal(env[key], undefined, key);
+});
+test('the startup log names the tsidp issuer', () => {
+  const g = gateway(OAUTH_ENV);
+  assert.ok(g.logs.some((line) => line.includes('(oauth via https://idp.tail1234.ts.net)')), g.logs.join('\n'));
 });

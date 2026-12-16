@@ -13,8 +13,8 @@ const net = require("node:net");
 const { spawn } = require("node:child_process");
 
 const TOKEN = process.env.MCP_TOKEN || "";
-// MCP_AUTH=oauth replaces the bearer check with OAuth sign-in (see oauth.js);
-// in local sign-in mode MCP_TOKEN becomes the password on the sign-in page.
+// MCP_AUTH=oauth replaces the bearer check with OAuth sign-in through tsidp
+// (see oauth.js); MCP_TOKEN then opens nothing.
 const OAUTH = process.env.MCP_AUTH === "oauth"
   ? require(require("node:path").join(__dirname, "mcps-oauth.js")).createOAuth(process.env)
   : null;
@@ -230,7 +230,7 @@ http
   .listen(PORT, "127.0.0.1", () => {
     console.log(
       `[mcps] gateway on ${PORT} -> supergateway ${UPSTREAM}` +
-        `${OAUTH ? ` (oauth: ${OAUTH.config.provider})` : TOKEN ? " (bearer required)" : ""}` +
+        `${OAUTH ? ` (oauth via ${OAUTH.config.issuer})` : TOKEN ? " (bearer required)" : ""}` +
         `${ALLOW.length ? ` (allowlist: ${process.env.MCP_ALLOW_CIDRS})` : ""}` +
         `${SILENT ? " (silent)" : ""}`,
     );
