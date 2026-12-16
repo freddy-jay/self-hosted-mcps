@@ -14,10 +14,13 @@ rotate upstream API keys at their provider.
 - Tailnet-only servers rely on Tailscale ACLs and have no application bearer
   check. Restrict access to your identity on shared tailnets. Public mode routes
   all traffic on port 443 through the bearer gateway, including tailnet callers.
-  Other ports are not gated: Tailscale's userspace mode forwards a tailnet
-  connection on any port to pod loopback, so a device allowed `tag:mcp:*` can
-  reach the ungated bridge on 8081. Grant only `tag:mcp:443` (see
-  docs/public-access.md). Funnel carries 443 only.
+  Tailscale's userspace mode forwards a tailnet connection on any port to pod
+  loopback, so a device allowed `tag:mcp:*` can reach the bridge on 8081. The
+  bridge therefore serves MCP only under a random secret path, kept as a Podman
+  secret and known to the gateway and the OpenAI tunnel; every route on 443 or
+  80 goes through the gateway. Servers built before this change serve `/mcp` on
+  8081 until rebuilt with `mcps add --force`. Granting only `tag:mcp:443` (see
+  docs/public-access.md) remains the stronger control. Funnel carries 443 only.
 - Public servers use a shared bearer credential, not OAuth or per-user scopes.
   Anyone holding the token can invoke the server's tools. Keep client approvals
   enabled, especially for write tools; server output can contain prompt injection.
@@ -37,8 +40,8 @@ rotate upstream API keys at their provider.
   and `no-new-privileges` reduce risk, but this is not a hostile multi-tenant
   sandbox. This project does not enforce outbound-network or per-tool policy.
 - A companion image runs in that same namespace with `no-new-privileges` but
-  with Podman's default capabilities. It can reach the ungated bridge on pod
-  loopback, so trust it as much as the server code. Tailscale's userspace mode
+  with Podman's default capabilities. It shares pod loopback with the bridge
+  and can read the server's processes, so trust it as much as the server code. Tailscale's userspace mode
   forwards a tailnet connection on any port to the same port on pod loopback,
   so every port a companion listens on is reachable from the tailnet devices
   your ACLs allow, with no authentication from this project. Funnel never

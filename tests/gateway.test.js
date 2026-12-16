@@ -4,6 +4,8 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const { EventEmitter } = require('node:events');
 
+const BRIDGE = 'b'.repeat(43);
+
 // Isolate process/network side effects, exercising the actual gateway handler.
 function gateway(env = {}) {
   const state = { logs: [], forwarded: [], child: null };
@@ -28,7 +30,7 @@ function gateway(env = {}) {
       return require(name);
     },
     Buffer,
-    process: { env: { MCP_CMD: 'test-server', MCP_TOKEN: 'test-token', ...env },
+    process: { env: { MCP_CMD: 'test-server', MCP_TOKEN: 'test-token', MCP_BRIDGE_PATH: BRIDGE, ...env },
       exit(code) { throw new Error(`exit ${code}`); }, on() {}, },
     console: { log(s) { state.logs.push(s); }, error(s) { state.logs.push(s); } },
   };
@@ -75,7 +77,7 @@ test('rejected requests never log URL credentials or query strings', () => {
 test('credentials are consumed at the gateway, not passed to the MCP process', () => {
   const g = gateway();
   g.request('/mcp/test-token', { authorization: 'Bearer test-token' });
-  assert.equal(g.forwarded[0].path, '/mcp');
+  assert.equal(g.forwarded[0].path, `/${BRIDGE}/mcp`);
   assert.equal(g.forwarded[0].headers.authorization, undefined);
   assert.equal(g.child.opts.env.MCP_TOKEN, undefined);
 });
@@ -89,7 +91,7 @@ test('valid bearer and URL tokens work; bad tokens and health probes require aut
   g.request('/mcp', { authorization: 'Bearer test-token' });
   g.request('/mcp/test-token');
   assert.equal(g.forwarded.length, 2);
-  assert.equal(g.forwarded[1].path, '/mcp');
+  assert.equal(g.forwarded[1].path, `/${BRIDGE}/mcp`);
 });
 test('the bearer scheme is case-insensitive but the token is not', () => {
   const g = gateway();
@@ -108,4 +110,33 @@ test('idle sessions are kept for a day, set explicitly rather than left to the b
   const args = gateway().child.args;
   assert.ok(args.includes('--stateful'));
   assert.equal(args[args.indexOf('--sessionTimeout') + 1], String(24 * 60 * 60 * 1000));
+});
+
+test('the bridge serves MCP only under its secret path', () => {
+  const g = gateway();
+  const args = g.child.args;
+  assert.equal(args[args.indexOf('--streamableHttpPath') + 1], `/${BRIDGE}/mcp`);
+  assert.equal(args[args.indexOf('--port') + 1], '8081');
+  assert.equal(g.child.opts.env.MCP_BRIDGE_PATH, undefined);
+});
+test('tailnet-only servers reach the bridge through the gateway, with the path added', () => {
+  const g = gateway({ MCP_TOKEN: '' });
+  g.request('/mcp');
+  g.request('/mcp?session=1');
+  g.request('/healthz');
+  g.request('/mcpx');
+  assert.deepEqual(g.forwarded.map((o) => o.path),
+    [`/${BRIDGE}/mcp`, `/${BRIDGE}/mcp?session=1`, '/healthz', '/mcpx']);
+});
+test('without a configured path the bridge gets a random one per start', () => {
+  const pathOf = (g) => g.child.args[g.child.args.indexOf('--streamableHttpPath') + 1];
+  const a = pathOf(gateway({ MCP_BRIDGE_PATH: '' }));
+  const b = pathOf(gateway({ MCP_BRIDGE_PATH: '' }));
+  assert.match(a, /^\/[A-Za-z0-9_-]{43}\/mcp$/);
+  assert.notEqual(a, b);
+});
+test('an unsafe bridge path is refused at startup', () => {
+  for (const bad of ['short', 'x'.repeat(40) + '/../', 'x'.repeat(40) + '?q']) {
+    assert.throws(() => gateway({ MCP_BRIDGE_PATH: bad }), undefined, bad);
+  }
 });

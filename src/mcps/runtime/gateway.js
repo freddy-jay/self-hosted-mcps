@@ -2,6 +2,11 @@
 //   MCP_ALLOW_CIDRS - source IP allowlist, for servers published over Funnel
 //   MCP_TOKEN       - bearer token, as a header or as a path segment
 // Both are what make `mcps add --public` safe: a Funnel URL is public and guessable.
+//
+// Tailscale's userspace mode forwards a tailnet connection on any port to the
+// same port on pod loopback, so 8081 is reachable from the tailnet too. The
+// bridge therefore serves MCP only under a secret path (MCP_BRIDGE_PATH, or a
+// random one per start) that only the gateway and the OpenAI tunnel know.
 const http = require("node:http");
 const crypto = require("node:crypto");
 const net = require("node:net");
@@ -13,6 +18,11 @@ const TOKEN = process.env.MCP_TOKEN || "";
 const SILENT = process.env.MCP_SILENT === "1";
 const UPSTREAM = 8081;
 const PORT = Number(process.env.MCP_PORT || 8080);
+const BRIDGE_PATH = process.env.MCP_BRIDGE_PATH || crypto.randomBytes(32).toString("base64url");
+if (!/^[A-Za-z0-9_-]{32,256}$/.test(BRIDGE_PATH)) {
+  throw new Error("MCP_BRIDGE_PATH must be 32-256 URL-safe characters");
+}
+const BRIDGE_PREFIX = `/${BRIDGE_PATH}`;
 // Each MCP session holds one server process. A hosted client keeps its session
 // ID while its user is away and fails the next call if the session is gone, so
 // an idle one is reaped after a day rather than minutes.
@@ -23,7 +33,7 @@ if (process.env.MCP_REQUIRE_TOKEN === "1" && !TOKEN) {
 
 // The hosted process needs its own API keys, not the gateway's credentials.
 const childEnv = { ...process.env };
-for (const key of ["MCP_TOKEN", "MCP_REQUIRE_TOKEN", "MCP_ALLOW_CIDRS", "MCP_SILENT"]) {
+for (const key of ["MCP_TOKEN", "MCP_REQUIRE_TOKEN", "MCP_ALLOW_CIDRS", "MCP_SILENT", "MCP_BRIDGE_PATH"]) {
   delete childEnv[key];
 }
 
@@ -33,7 +43,7 @@ const child = spawn(
     "--stdio", process.env.MCP_CMD,
     "--outputTransport", "streamableHttp",
     "--port", String(UPSTREAM),
-    "--streamableHttpPath", "/mcp",
+    "--streamableHttpPath", `${BRIDGE_PREFIX}/mcp`,
     "--healthEndpoint", "/healthz",
     "--stateful",
     "--sessionTimeout", String(SESSION_TIMEOUT_MS),
@@ -136,6 +146,12 @@ function authorise(req) {
   return null;
 }
 
+// MCP lives under the bridge's secret prefix; anything else (the health
+// endpoint, unknown paths) is passed through unchanged.
+function bridgePath(path) {
+  return /^\/mcp(?:[/?]|$)/.test(path) ? BRIDGE_PREFIX + path : path;
+}
+
 // --- proxy -----------------------------------------------------------------
 
 http
@@ -175,7 +191,7 @@ http
     for (const key of ["proxy-authorization", "proxy-authenticate", "keep-alive", "upgrade", "te", "trailer", "transfer-encoding"]) delete headers[key];
 
     const upstream = http.request(
-      { host: "127.0.0.1", port: UPSTREAM, method: req.method, path, headers },
+      { host: "127.0.0.1", port: UPSTREAM, method: req.method, path: bridgePath(path), headers },
       (upstreamRes) => {
         res.writeHead(upstreamRes.statusCode, upstreamRes.headers);
         res.flushHeaders(); // SSE: get the headers out before the first event

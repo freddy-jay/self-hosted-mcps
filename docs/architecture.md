@@ -8,12 +8,11 @@ flowchart LR
     subgraph pod["Podman pod mcps-NAME"]
         ts["tailscale<br/>serves :443"]
         gw["gateway :8080<br/>bearer token, IP allowlist"]
-        bridge["supergateway :8081<br/>Streamable HTTP at /mcp"]
+        bridge["supergateway :8081<br/>Streamable HTTP at a secret path"]
         srv["MCP server process<br/>stdio, one per session"]
         tunnel["tunnel (optional)"]
         comp["companion (optional)"]
-        ts -- "tailnet-only server" --> bridge
-        ts -- "public server" --> gw --> bridge --> srv
+        ts --> gw --> bridge --> srv
         tunnel --> bridge
         srv -. "127.0.0.1" .-> comp
     end
@@ -24,9 +23,9 @@ each other on `127.0.0.1`, and no host port is ever published.
 
 | container | what it does |
 | --- | --- |
-| **tailscale** | Joins your tailnet as `mcp-<name>` in userspace mode (no `/dev/net/tun` needed) and serves HTTPS on 443. A tailnet-only server is proxied to `127.0.0.1:8081`; a public server to `127.0.0.1:8080`, with Funnel allowed. |
-| **app** | A small Node gateway on 8080 starts [supergateway](https://github.com/supercorp-ai/supergateway) on 8081, which wraps the MCP server's stdio as Streamable HTTP at `/mcp`. The gateway applies the bearer token and optional IP allowlist, and passes SSE straight through. |
-| **tunnel** (optional) | OpenAI's tunnel client, forwarding tunnel traffic to `127.0.0.1:8081/mcp`. Its health listener stays on pod loopback at 8082. See [openai-tunnel.md](openai-tunnel.md). |
+| **tailscale** | Joins your tailnet as `mcp-<name>` in userspace mode (no `/dev/net/tun` needed) and serves HTTPS on 443. Every server is proxied to the gateway on `127.0.0.1:8080`; a public server also has Funnel allowed. |
+| **app** | A small Node gateway on 8080 starts [supergateway](https://github.com/supercorp-ai/supergateway) on 8081, which wraps the MCP server's stdio as Streamable HTTP under a random secret path. The gateway adds that path to `/mcp`, applies the bearer token (public servers) and optional IP allowlist, and passes SSE straight through. The path keeps tailnet devices from calling 8081 directly, since Tailscale forwards every port to the pod. |
+| **tunnel** (optional) | OpenAI's tunnel client, forwarding tunnel traffic to the bridge's secret path on `127.0.0.1:8081`, passed to it as a secret. Its health listener stays on pod loopback at 8082. See [openai-tunnel.md](openai-tunnel.md). |
 | **companion** (optional) | An image you name with `--companion`, for a program the server talks to over loopback. See [companions.md](companions.md). |
 
 Each MCP session gets its own server process, reaped after a day without

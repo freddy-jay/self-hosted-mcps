@@ -38,11 +38,15 @@ Tailscale runs in userspace mode inside the pod, and in that mode it forwards a
 tailnet connection on **any** port to the same port on the pod's loopback. The
 token check lives on the 443 path only. A device your ACLs allow to reach every
 port of the node, for example with `tag:mcp:*`, can therefore also connect to
-the bridge on port 8081 directly, without a token, and to any port a
-[companion](companions.md) listens on.
+the bridge on port 8081 and to any port a [companion](companions.md) listens on.
 
-The internet cannot: Funnel carries only 443. To close the tailnet side too,
-grant only port 443 on these nodes:
+The bridge answers MCP only under a random path that the gateway adds, so a
+direct call to `8081/mcp` gets 404. Servers built before this protection keep
+the old `/mcp` path until rebuilt with `mcps add --force`. Companion ports have
+no such protection.
+
+The internet cannot reach either: Funnel carries only 443. To close the tailnet
+side completely, grant only port 443 on these nodes:
 
 ```jsonc
 "acls": [{ "action": "accept", "src": ["you@example.com"], "dst": ["tag:mcp:443"] }]
