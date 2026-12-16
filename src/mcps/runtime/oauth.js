@@ -89,6 +89,29 @@ function loadConfig(env) {
   return config;
 }
 
+// --- identities: what tsidp's ID token says about the user --------------------
+
+// Everything this server knows about tsidp's claims is here. Checked against
+// tsidp commit ac61632 (server/token.go) and tailscale.com v1.106.4, and pinned
+// by tests/fixtures/tsidp-id-token.json, which the Python tests also read.
+//   sub   - "userid:<n>", from tailcfg.UserID.String(). Allowlisted as sub:<n>.
+//   email - the Tailscale login, sent with scope "email" and no email_verified.
+//           A login ending @github or @passkey gets ".<tsidp host>" appended.
+// A sub in another form throws, so a change in tsidp stops sign-in rather
+// than changing who it admits.
+function tsidpIdentities(claims, issuerHost) {
+  const user = /^userid:([0-9]+)$/.exec(typeof claims.sub === "string" ? claims.sub : "");
+  if (!user) throw new OAuthError("access_denied", "the ID token's sub is not a tsidp user ID");
+  const identities = [`sub:${user[1]}`];
+  if (typeof claims.email === "string" && claims.email && claims.email_verified !== false) {
+    const email = claims.email.toLowerCase();
+    identities.push(email);
+    const login = /^(.+@(?:github|passkey))\.(.+)$/.exec(email);
+    if (login && login[2] === issuerHost.toLowerCase()) identities.push(login[1]);
+  }
+  return identities;
+}
+
 // --- persistent state: registered clients and refresh tokens ------------------
 
 function createStore(statePath, now) {
@@ -495,10 +518,7 @@ function createOAuth(env, deps = {}) {
         typeof claims.sub !== "string") {
       throw new OAuthError("access_denied", "the ID token did not validate");
     }
-    const identities = [`sub:${claims.sub}`];
-    // tsidp sends the Tailscale login as email, with no email_verified claim.
-    if (typeof claims.email === "string" && claims.email_verified !== false) identities.push(claims.email);
-    return { sub: `oidc:${claims.sub}`, identities };
+    return { sub: `oidc:${claims.sub}`, identities: tsidpIdentities(claims, new URL(config.issuer).hostname) };
   }
 
   async function callback(req, res, origin, url) {
@@ -660,4 +680,4 @@ function createOAuth(env, deps = {}) {
   return { handle, authorize: authorize_request, config };
 }
 
-module.exports = { createOAuth, isPublicAddress, redirectAllowed, validRedirectUri };
+module.exports = { createOAuth, isPublicAddress, redirectAllowed, tsidpIdentities, validRedirectUri };

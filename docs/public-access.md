@@ -104,7 +104,10 @@ mcps tsidp --issuer https://idp.<tailnet>.ts.net --client-id <client-id> --allow
 
 It asks for the client secret with hidden input (or reads it with
 `--secret-stdin`) and keeps it as a Podman secret. `--allow` takes a Tailscale
-login or `sub:<user ID>`, and repeats.
+login or `sub:<user ID>` (the number tsidp sends as `userid:<n>`), and repeats.
+For a GitHub or passkey login, give it as Tailscale shows it, such as
+`you@github`: tsidp sends it as `you@github.<tsidp host>`, and the gateway
+accepts both forms.
 
 **4. Add or rebuild the server:**
 

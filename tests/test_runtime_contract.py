@@ -6,8 +6,10 @@ servers rebuilt later. These tests read the runtime sources and fail when the
 copies drift. When one fails, change both sides, not the test.
 """
 
+import json
 import re
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from mcps import cli, oauth, podman
@@ -15,6 +17,11 @@ from mcps import cli, oauth, podman
 GATEWAY = (podman.RUNTIME / "gateway.js").read_text()
 OAUTH = (podman.RUNTIME / "oauth.js").read_text()
 CONTAINERFILE = (podman.RUNTIME / "base.Containerfile").read_text()
+# tsidp's ID token claims and the identities the gateway makes of them; the
+# Node tests check the gateway side against the same file.
+TSIDP_TOKEN = json.loads(
+    (Path(__file__).parent / "fixtures" / "tsidp-id-token.json").read_text()
+)
 
 # Variables the gateway reads but passes on to the hosted process: the command
 # it runs and the port, neither of which is a credential.
@@ -73,6 +80,13 @@ class GatewayEnvironmentTests(unittest.TestCase):
 
 
 class OAuthRuleTests(unittest.TestCase):
+    def test_every_identity_the_gateway_makes_can_be_allowlisted(self) -> None:
+        self.assertEqual(oauth.issuer(TSIDP_TOKEN["issuer"]), TSIDP_TOKEN["issuer"])
+        for case in TSIDP_TOKEN["cases"]:
+            for identity in case["identities"]:
+                with self.subTest(case=case["name"], identity=identity):
+                    self.assertEqual(oauth.allowlist([identity]), identity)
+
     def test_the_cli_and_gateway_accept_the_same_tsidp_issuers(self) -> None:
         source = only(r"const TSIDP_ISSUER = /(.+)/;", OAUTH, "TSIDP_ISSUER").group(1)
         self.assertEqual(

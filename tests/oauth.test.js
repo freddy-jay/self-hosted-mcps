@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { createOAuth, isPublicAddress, redirectAllowed, validRedirectUri } = require('../src/mcps/runtime/oauth.js');
+const { createOAuth, isPublicAddress, redirectAllowed, tsidpIdentities, validRedirectUri } = require('../src/mcps/runtime/oauth.js');
 
 const HOST = 'mcp-time.tail1234.ts.net';
 const ORIGIN = `https://${HOST}`;
@@ -54,7 +54,7 @@ function tsidpProvider({ email = 'me@example.com', verified, nonceOverride = nul
     }
     if (url === `${ISSUER}/token`) {
       state.tokenRequest = new URLSearchParams(init.body);
-      const claims = { iss: ISSUER, aud: 'client-1', sub: '1234567890', exp: Math.floor(Date.now() / 1000) + 300,
+      const claims = { iss: ISSUER, aud: 'client-1', sub: 'userid:1234567890', exp: Math.floor(Date.now() / 1000) + 300,
         nonce: nonceOverride || state.nonce, email, ...extra };
       if (verified !== undefined) claims.email_verified = verified;
       const idToken = ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'sig'].join('.');
@@ -364,4 +364,41 @@ test('pages send their origin on a same-origin POST but no referrer elsewhere', 
   const { consent } = await consentFor(tsidp());
   // no-referrer would make browsers send `Origin: null` on the consent POST.
   assert.equal(consent.headers['Referrer-Policy'], 'same-origin');
+});
+
+// --- what tsidp's ID token claims become -------------------------------------
+
+const TSIDP_TOKEN = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'tsidp-id-token.json'), 'utf8'));
+const IDP_HOST = new URL(TSIDP_TOKEN.issuer).hostname;
+
+for (const { name, claims, identities } of TSIDP_TOKEN.cases) {
+  test(`tsidp claims: ${name}`, () => {
+    assert.deepEqual(tsidpIdentities(claims, IDP_HOST), identities);
+  });
+}
+
+test('a sub that is not a tsidp user ID stops sign-in', () => {
+  for (const sub of ['1234567890', 'userid:', 'userid:12ab', 'nodeid:5', undefined, 7]) {
+    assert.throws(() => tsidpIdentities({ sub, email: 'me@example.com' }, IDP_HOST), /not a tsidp user ID/, String(sub));
+  }
+});
+
+test('an email marked unverified is not an identity', () => {
+  assert.deepEqual(tsidpIdentities({ sub: 'userid:1', email: 'me@example.com', email_verified: false }, IDP_HOST), ['sub:1']);
+});
+
+test('a GitHub login is shortened only when the suffix is this tsidp', () => {
+  assert.deepEqual(
+    tsidpIdentities({ sub: 'userid:1', email: 'me@github.other.tail1234.ts.net' }, IDP_HOST),
+    ['sub:1', 'me@github.other.tail1234.ts.net'],
+  );
+  assert.deepEqual(tsidpIdentities({ sub: 'userid:1', email: 'me@example.com.idp.tail1234.ts.net' }, IDP_HOST),
+    ['sub:1', 'me@example.com.idp.tail1234.ts.net']);
+});
+
+test('the allowlist matches a GitHub login as Tailscale shows it', async () => {
+  const provider = tsidpProvider({ email: 'Me@github.idp.tail1234.ts.net' });
+  const oauth = tsidp({ allow: 'me@github', provider });
+  const { tokens } = await signIn(oauth);
+  assert.ok(mcpAllowed(oauth, tokens.access_token).ok);
 });

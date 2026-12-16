@@ -1,0 +1,34 @@
+{
+  "source": "ID token claims as tsidp commit ac61632 builds them (server/token.go, tailscale.com v1.106.4), with sample values. Read by tests/oauth.test.js and tests/test_runtime_contract.py.",
+  "issuer": "https://idp.tail1234.ts.net",
+  "cases": [
+    {
+      "name": "login from an identity provider with a domain",
+      "claims": {
+        "iss": "https://idp.tail1234.ts.net", "aud": "client-1", "sub": "userid:1234567890",
+        "exp": 1900000000, "iat": 1899999700, "nbf": 1899999700, "jti": "a1b2c3", "nonce": "n-1",
+        "key": "nodekey:0000", "addresses": ["100.64.0.7/32"], "nid": 42,
+        "node": "laptop.tail1234.ts.net.", "tailnet": "tail1234.ts.net", "uid": 1234567890,
+        "email": "me@example.com"
+      },
+      "identities": ["sub:1234567890", "me@example.com"]
+    },
+    {
+      "name": "GitHub login, which tsidp suffixes with its own host",
+      "claims": {
+        "iss": "https://idp.tail1234.ts.net", "aud": "client-1", "sub": "userid:55",
+        "exp": 1900000000, "nonce": "n-1", "uid": 55,
+        "email": "me@github.idp.tail1234.ts.net"
+      },
+      "identities": ["sub:55", "me@github.idp.tail1234.ts.net", "me@github"]
+    },
+    {
+      "name": "no email scope granted",
+      "claims": {
+        "iss": "https://idp.tail1234.ts.net", "aud": "client-1", "sub": "userid:1234567890",
+        "exp": 1900000000, "nonce": "n-1", "uid": 1234567890
+      },
+      "identities": ["sub:1234567890"]
+    }
+  ]
+}

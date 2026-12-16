@@ -15,7 +15,7 @@ BAKED_IN = (
 
 # Change these two together, and only together with the tag in podman.py.
 TAG = "localhost/mcps-base:10"
-CONTENT_SHA256 = "db4c4c3c0403a8721a0d71ad5094c59d1548b604bc5428f21c1bedcd8a576bf8"
+CONTENT_SHA256 = "92df3515b84398a209bc1a1ed0e79d49deb978b2b0d681427165c0331fcc0575"
 
 
 def baked_in_digest() -> str:

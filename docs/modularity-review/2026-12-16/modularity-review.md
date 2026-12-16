@@ -3,6 +3,8 @@
 **Scope**: the changes on branch `work/wizardly-wright-pw8sme` against `master`: the bridge secret path, OAuth sign-in through tsidp in the gateway (`src/mcps/runtime/gateway.js`, `src/mcps/runtime/oauth.js`), and its CLI wiring (`src/mcps/cli.py`, `src/mcps/oauth.py`, `src/mcps/probe.py`, `src/mcps/clients.py`, `src/mcps/runtime/base.Containerfile`).
 **Date**: 2026-12-16
 
+**Correction, same day**: this review says tsidp's `sub` is a number. It is not: tsidp sends `userid:<n>` (`tailcfg.UserID.String()`, tailscale.com v1.106.4). So no `sub:` allowlist entry could ever match. That failed closed, so it was not a hole. The first recommendation is now done: `tsidpIdentities` in `runtime/oauth.js` maps `userid:<n>` to `sub:<n>`, and `tests/fixtures/tsidp-id-token.json` pins it for both the Node and the Python tests.
+
 ## Executive Summary
 
 `mcps` hosts MCP servers in Podman pods on a Tailscale tailnet. This branch adds an OAuth server to each pod's gateway, with tsidp as the identity provider. The structure is mostly healthy: the gateway and its OAuth module talk through a small in-process interface, and every link to MCP clients and to tsidp's protocol uses published standards (OIDC discovery, RFC 9728 metadata). Two integrations need attention. The more important one is that the code relies on how tsidp fills its identity claims, and that knowledge is spread over the Python CLI and the Node gateway. tsidp calls itself experimental, so a change there breaks sign-in, or worse, changes who gets in without any error. The second is that the configuration contract between the host CLI and the gateway image lives in parallel copies on both sides of a runtime and deployment boundary.
