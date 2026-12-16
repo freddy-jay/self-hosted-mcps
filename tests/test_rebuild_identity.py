@@ -695,7 +695,7 @@ class InitTests(unittest.TestCase):
         with (
             patch.object(podman, "preflight"),
             patch.object(cli, "migrate_authkey"),
-            patch.object(cli, "read_authkey", return_value="stored"),
+            patch.object(cli, "has_authkey", return_value=True),
             # Never the machine's real key: no value to store, nothing to write.
             patch.dict(os.environ),
             patch.object(podman, "secret_set") as secret_set,

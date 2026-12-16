@@ -90,7 +90,9 @@ ports and sidecars.
 ## Requirements
 
 - [Podman](https://podman.io/docs/installation), running. On macOS and Windows,
-  start it with `podman machine start`.
+  start it with `podman machine start`. Before Podman 4.7, which added
+  `podman secret inspect --showsecret`, `mcps` reads a stored secret back
+  through a short container with the Tailscale image.
 - A [Tailscale](https://tailscale.com) account with
   [MagicDNS and HTTPS certificates](https://tailscale.com/kb/1153/enabling-https)
   turned on, and the Tailscale client on this machine.
