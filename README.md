@@ -130,12 +130,21 @@ mcps client time
 `--env-file`, and use `--subdir` for a server inside a monorepo.
 
 For a client that runs outside your tailnet, such as claude.ai, publish the
-server and fetch its token:
+server. `--allow anthropic` admits only Anthropic's published outbound
+addresses, and the bearer token is accepted only in the `Authorization` header.
+Store the server's secrets first, under the same name you give the server:
 
 ```sh
-mcps add pypi:mcp-server-time --name time --public --force
-mcps token time
+mcps secrets add bring --name BRING_EMAIL       # prompts, input hidden
+mcps secrets add bring --name BRING_PASSWORD
+mcps add freddy-jay/bring-mcp --name bring --public --allow anthropic
+mcps token bring
 ```
+
+Then add a custom connector in claude.ai on
+`https://mcp-bring.<your-tailnet>.ts.net/mcp`, choose API key authentication
+sent as `Authorization: Bearer`, and paste the token. To change the token
+later, remove the connector and add it again.
 
 Hosted OpenAI clients can also reach a private server through an
 [OpenAI Secure MCP Tunnel](docs/openai-tunnel.md), without making it public.
