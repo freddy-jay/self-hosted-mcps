@@ -1,1 +1,1 @@
-{"name":"mcps-bridge-runtime","private":true,"version":"1.0.0","dependencies":{"supergateway":"4.4.0"},"overrides":{"cross-spawn":"7.1.2","qs":"6.17.2"}}
+{"name":"mcps-bridge-runtime","private":true,"version":"1.0.0","dependencies":{"supergateway":"4.5.0"},"overrides":{"cross-spawn":"7.1.2","qs":"6.17.2"}}
