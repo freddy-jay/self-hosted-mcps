@@ -131,7 +131,7 @@ mcps client time
 
 For a client that runs outside your tailnet, such as claude.ai, publish the
 server. `--allow anthropic` admits only Anthropic's published outbound
-addresses, and the bearer token is accepted only in the `Authorization` header.
+addresses from the internet (your tailnet devices can still connect), and the bearer token is accepted only in the `Authorization` header.
 Store the server's secrets first, under the same name you give the server:
 
 ```sh

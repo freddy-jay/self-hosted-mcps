@@ -69,7 +69,7 @@ def read_meta(name: str) -> dict[str, Any]:
 
 
 BRIDGE_PORT = 8081  # supergateway, MCP only under a secret path
-GATEWAY_PORT = 8080  # our gateway: bearer token, optional IP allowlist
+GATEWAY_PORT = 8080  # our gateway: bearer token, optional internet IP allowlist
 
 
 def serve_config(https: bool, public: bool = False) -> str:
@@ -759,7 +759,7 @@ def add(
         [],
         "--allow",
         rich_help_panel="Advanced",
-        help="Restrict source IPs (CIDR, or a preset such as anthropic); repeatable.",
+        help="Restrict internet source IPs (CIDR, or a preset such as anthropic); repeatable. Tailnet devices are not affected.",
     ),
     allow_file: Path = typer.Option(
         None,

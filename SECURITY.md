@@ -33,8 +33,10 @@ rotate upstream API keys at their provider.
   not isolation from malicious server code: processes sharing a user may inspect
   each other's environment through the operating system.
 - The optional IP allowlist is defense in depth, never user authentication.
-  It is off by default because Funnel may not provide a trustworthy original
-  source IP. Do not use crawler IP lists as MCP egress allowlists.
+  It is off by default and applies only to internet requests. Tailnet requests
+  skip it but still need the bearer token on a public server. A request counts
+  as tailnet only when its source address, as set by Tailscale, is in
+  Tailscale's ranges and Tailscale did not mark it as a Funnel request. Do not use crawler IP lists as MCP egress allowlists.
 - Podman secrets are not encrypted by this project. Container and host
   administrators can retrieve them. Values supplied on the command line can
   appear in shell history; prefer hidden prompts, stdin, or a protected env file.
