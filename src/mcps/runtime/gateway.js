@@ -1,5 +1,6 @@
 // Runs supergateway on 8081 and fronts it on 8080 with two gates:
-//   MCP_ALLOW_CIDRS - source IP allowlist, for servers published over Funnel
+//   MCP_ALLOW_CIDRS - source IP allowlist for requests from the internet (Funnel);
+//                     tailnet requests skip it, since Tailscale ACLs gate them
 //   MCP_TOKEN       - bearer token, as a header or as a path segment
 //                     (MCP_TOKEN_HEADER_ONLY=1 refuses the path form, which
 //                     puts the token in URLs that get logged and copied)
@@ -156,11 +157,26 @@ function clientIp(req) {
   return forwarded.length ? normalise(forwarded[forwarded.length - 1]) : peer;
 }
 
-function allowed(ip) {
+// The ranges Tailscale assigns device addresses from.
+const TAILNET = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"].map(parseCidr);
+
+// tailscaled marks every Funnel request with Tailscale-Funnel-Request and
+// replaces X-Forwarded-For with the real source address, dropping any copy of
+// either that the client sent. A request counts as tailnet only when both agree;
+// anything unclear is treated as internet traffic.
+function fromTailnet(req, ip) {
+  return req.headers["tailscale-funnel-request"] === undefined && inRanges(ip, TAILNET);
+}
+
+function allowed(req, ip) {
   if (!ALLOW.length) return true; // no allowlist configured
+  return fromTailnet(req, ip) || inRanges(ip, ALLOW);
+}
+
+function inRanges(ip, cidrs) {
   const value = ipToBigInt(ip);
   if (value === null) return false;
-  return ALLOW.some((cidr) => {
+  return cidrs.some((cidr) => {
     const sameFamily = (ip.includes(":") ? 128 : 32) === cidr.width;
     return sameFamily && (value & cidr.mask) === cidr.network;
   });
@@ -198,7 +214,7 @@ function bridgePath(path) {
 http
   .createServer((req, res) => {
     const source = clientIp(req);
-    if (!allowed(source)) {
+    if (!allowed(req, source)) {
       // URLs and forwarding headers can contain credentials or attacker input.
       console.log(`[mcps] blocked request from ${net.isIP(source) ? source : "invalid address"}`);
       if (SILENT) { req.socket.destroy(); return; }
@@ -251,7 +267,7 @@ http
     console.log(
       `[mcps] gateway on ${PORT} -> supergateway ${UPSTREAM}` +
         `${TOKEN ? ` (bearer required${HEADER_ONLY ? ", header only" : ""})` : ""}` +
-        `${ALLOW.length ? ` (allowlist: ${process.env.MCP_ALLOW_CIDRS})` : ""}` +
+        `${ALLOW.length ? ` (internet allowlist: ${process.env.MCP_ALLOW_CIDRS})` : ""}` +
         `${SILENT ? " (silent)" : ""}`,
     );
   });

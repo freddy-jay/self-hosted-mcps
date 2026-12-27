@@ -118,10 +118,12 @@ prefer a credential store fall back to environment variables; pass them here.
 ## The IP allowlist
 
 The allowlist is **off by default**: the bearer token is the authentication
-control. Opt in only if the proxy in front supplies a trustworthy original
-client address.
+control. It applies only to requests from the internet, through Funnel. Devices
+in your tailnet skip it: your Tailscale ACLs decide which of them can connect,
+and they still need the token.
 
 ```sh
+mcps add owner/repo --public --allow anthropic          # only claude.ai
 mcps add owner/repo --public --allow-file ./allowlist.txt
 mcps add owner/repo --public --allow 192.0.2.0/24 --allow 2001:db8::/64
 ```
@@ -138,17 +140,25 @@ mcps add owner/repo --public --allow 192.0.2.0/24 --allow 2001:db8::/64
 - The gateway binds only to loopback inside the pod and trusts
   `X-Forwarded-For` only from a loopback peer, using its rightmost entry.
 
-Funnel may not pass the original client address. Tailscale 1.102 was observed to
-pass it in `X-Forwarded-For` beside a `Tailscale-Funnel-Request` header, but
-confirm it on your own setup first: if the gateway sees no usable address, an
-allowlist blocks legitimate requests too, and you should use `--allow any`.
+A request counts as tailnet traffic only when both of these hold; anything else
+goes through the allowlist:
 
-To admit only claude.ai plus your own tailnet, use the `anthropic` preset and
-the two Tailscale ranges:
+- Its source address is in the ranges Tailscale assigns, `100.64.0.0/10` or
+  `fd7a:115c:a1e0::/48`.
+- It has no `Tailscale-Funnel-Request` header, which Tailscale adds to every
+  request that came through Funnel.
 
-```sh
-mcps add owner/repo --force --allow anthropic --allow 100.64.0.0/10 --allow fd7a:115c:a1e0::/48
-```
+A client can't forge either one: Tailscale drops the copies a client sends and
+sets its own (checked in the source of 1.106.5, the version `mcps` runs). If you
+override the image with `MCPS_TS_IMAGE`, stay on 1.72 or later, which set the
+header.
+
+A tailnet device that resolves the server through public DNS instead of MagicDNS
+arrives through Funnel with its internet address, so the allowlist applies to it.
+
+Servers built before this behavior apply the allowlist to tailnet devices too.
+Rebuild them with `mcps add <source> --name <name> --force`. The saved policy is
+kept, and Tailscale ranges you added to it by hand are no longer needed.
 
 `anthropic` stands for the outbound ranges Anthropic publishes at
 [IP addresses](https://platform.claude.com/docs/en/api/ip-addresses):

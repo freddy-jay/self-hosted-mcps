@@ -108,6 +108,37 @@ test('the trusted rightmost address wins; gateway binds only loopback', () => {
   assert.equal(g.forwarded.length, 1);
   assert.equal(g.host, '127.0.0.1');
 });
+test('tailnet requests skip the allowlist but still need the token', () => {
+  const g = gateway({ MCP_ALLOW_CIDRS: '192.0.2.0/24' });
+  for (const ip of ['100.64.0.1', '100.127.255.254', '::ffff:100.64.0.1', 'fd7a:115c:a1e0::4130:db25']) {
+    g.forwarded.length = 0;
+    assert.equal(g.request('/mcp', { 'x-forwarded-for': ip }), 401, ip);
+    g.request('/mcp', { 'x-forwarded-for': ip, authorization: 'Bearer test-token' });
+    assert.equal(g.forwarded.length, 1, ip);
+  }
+});
+test('Funnel and unclear requests stay behind the allowlist', () => {
+  const g = gateway({ MCP_ALLOW_CIDRS: '192.0.2.0/24' });
+  const authorization = 'Bearer test-token';
+  const tailnet = '100.64.0.1';
+  for (const headers of [
+    { 'x-forwarded-for': '203.0.113.1', 'tailscale-funnel-request': '?1' },
+    { 'x-forwarded-for': '203.0.113.1' }, // no Funnel mark, as from an old tailscaled
+    { 'x-forwarded-for': tailnet, 'tailscale-funnel-request': '?1' },
+    { 'x-forwarded-for': tailnet, 'tailscale-funnel-request': '' },
+    { 'x-forwarded-for': `${tailnet}, 203.0.113.1` }, // forged entry on the left
+    { 'x-forwarded-for': '100.63.255.255' },
+    { 'x-forwarded-for': '100.128.0.0' },
+    { 'x-forwarded-for': 'fd7a:115c:a1e1::1' },
+    { 'tailscale-user-login': 'me@example.com' },
+    {},
+  ]) {
+    assert.equal(g.request('/mcp', { ...headers, authorization }), 403, JSON.stringify(headers));
+  }
+  assert.equal(g.forwarded.length, 0);
+  g.request('/mcp', { 'x-forwarded-for': '192.0.2.3', 'tailscale-funnel-request': '?1', authorization });
+  assert.equal(g.forwarded.length, 1);
+});
 test('idle sessions are kept for a day, set explicitly rather than left to the bridge default', () => {
   const args = gateway().child.args;
   assert.ok(args.includes('--stateful'));
